@@ -122,7 +122,7 @@ you need.
 |---------|---------|--------|
 | `PYTEST_DJANGO_AUTOCHECK_CHECKS` | `None` | List of check names to run, e.g. `["imports", "migrations"]`. When unset, every registered check runs. `--autocheck-only`, when given, takes precedence. |
 | `PYTEST_DJANGO_AUTOCHECK_SKIP` | `None` | List of check names to exclude, e.g. `["templates", "serializers"]`. Applied after `CHECKS`/`--autocheck-only`. `--autocheck-skip`, when given, takes precedence. |
-| `PYTEST_DJANGO_AUTOCHECK_MIGRATIONS_PROBE_TIMEOUT` | `300` | Max seconds the dynamic migration probe subprocess may run before it's aborted; on timeout the dynamic step is skipped with a `WARNING` and the run doesn't fail. The probe self-aborts at this deadline and destroys its throwaway database. |
+| `PYTEST_DJANGO_AUTOCHECK_MIGRATIONS_PROBE_TIMEOUT` | `300` | Max seconds (a positive number, fractions allowed) the dynamic migration probe subprocess may run before it's aborted; on timeout the dynamic step is skipped with a `WARNING` and the run doesn't fail. The probe self-aborts at this deadline and destroys its throwaway database. On platforms without `SIGALRM` (e.g. Windows) it can't abort itself: it is killed 30 seconds later and may leave its throwaway database behind, which the `WARNING` says. |
 | `PYTEST_DJANGO_AUTOCHECK_MODELS_EXCLUDE` | `[]` | List of `"app_label.ModelName"` labels (case-insensitive) excluded from instance building: the `models` check skips them entirely and the `admin` check skips their change view (attribute validation, changelist and add views still run). Escape hatch for models whose domain constraints can never be satisfied by generated data (e.g. a `clean()` that requires specific related rows, or a CHECK constraint between correlated fields). Every exclusion is reported as `INFO`, so it never disappears silently. |
 | `PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES` | `{}` | Dict mapping `"app_label.ModelName"` labels (case-insensitive) to the dotted path of a zero-argument callable returning a *saved* instance, e.g. `{"billing.Plan": "billing.testing.make_plan"}`. The callable replaces the generic generator for that model in the `models` and `admin` checks. A model listed here wins over `MODELS_EXCLUDE`: providing a factory means the model can be checked after all, so prefer this over excluding it. |
 | `PYTEST_DJANGO_AUTOCHECK_DEPLOY` | `False` | When `True`, `system_checks` also runs Django's deployment checks (`DEBUG`, `SECRET_KEY`, SSL/HSTS, secure cookies). Off by default since those fail on dev/test settings; enable for a pre-production audit. |
@@ -130,9 +130,18 @@ you need.
 The dynamic migration verification runs in a short-lived subprocess, isolated
 from the suite's own test database. If that subprocess can't set up its
 environment, the dynamic step is skipped with a warning rather than failing
-the run. It is skipped the same way when the project configures more than one
-database: only `default` can be isolated, and a data migration routed to
-another alias would otherwise reach its real database.
+the run. It is skipped the same way when the throwaway database can't be
+isolated:
+
+- the project configures more than one database: only `default` can be
+  isolated, and a data migration routed to another alias would otherwise reach
+  its real database;
+- the database is Oracle, which isolates tests by user and tablespace instead
+  of by database name.
+
+The throwaway database (named after the project's one, with an
+`_autocheck_<pid>` suffix) is destroyed whatever the outcome. If destroying it
+fails, a `WARNING` names the database left behind.
 
 ### Instance generation
 

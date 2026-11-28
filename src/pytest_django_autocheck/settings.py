@@ -14,9 +14,9 @@ Supported settings (the prefix is omitted in this list):
 - ``SKIP`` (list of check names, default ``None``): when set, the named checks
   are excluded from the run. The exclusion is applied after ``CHECKS`` (and
   after ``--autocheck-only``), so a check named in both is skipped.
-- ``MIGRATIONS_PROBE_TIMEOUT`` (seconds, default ``300``): maximum time the
-  dynamic migration probe subprocess is allowed to run before it is aborted
-  and the dynamic step is skipped with a ``WARNING``.
+- ``MIGRATIONS_PROBE_TIMEOUT`` (positive number of seconds, default ``300``):
+  maximum time the dynamic migration probe subprocess is allowed to run
+  before it is aborted and the dynamic step is skipped with a ``WARNING``.
 - ``MODELS_EXCLUDE`` (list of ``"app_label.ModelName"`` labels, default
   ``[]``): models excluded from instance building. The ``models`` check skips
   them entirely and the ``admin`` check skips their change view (attribute
