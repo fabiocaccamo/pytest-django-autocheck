@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0](https://github.com/fabiocaccamo/pytest-django-autocheck/releases/tag/0.4.0) - 2026-11-28
 -   Destroy the migration probe's throwaway database also when a forward migration fails or times out (it used to leave one database behind per run). It can still be left behind when the probe has to be killed, which happens on timeout on platforms without `SIGALRM` (e.g. Windows).
 -   Skip the dynamic migration check with a `WARNING` on projects configuring more than one database: only `default` can be isolated, so a data migration routed to another alias would have reached its real database.
 -   Skip the dynamic migration check with a `WARNING` on Oracle, which isolates tests by user and tablespace instead of by database name.
