@@ -14,9 +14,23 @@ from tests.exampleapp.models import Author
 
 pytestmark = pytest.mark.django_db
 
+_AUTHOR_URL_NAME_PREFIX = "admin:exampleapp_author_"
+
 
 def _exampleapp():
     return [apps.get_app_config("exampleapp")]
+
+
+class _BrokenChangelistAdmin(admin.ModelAdmin):
+    def changelist_view(self, request, extra_context=None):
+        raise RuntimeError("backoffice changelist exploded")
+
+
+def _mount(settings, urlpatterns: list) -> None:
+    """Make ``urlpatterns`` the project's root URLconf."""
+    urlconf = types.ModuleType("autocheck_admin_test_urls")
+    urlconf.urlpatterns = urlpatterns
+    settings.ROOT_URLCONF = urlconf
 
 
 def test_check_metadata() -> None:
@@ -49,12 +63,89 @@ def test_run_uses_the_namespace_of_a_custom_admin_site(settings) -> None:
 
     backoffice = AdminSite(name="backoffice")
     backoffice.register(Author)
-    urlconf = types.ModuleType("autocheck_backoffice_urls")
-    urlconf.urlpatterns = [path("backoffice/", backoffice.urls)]
-    settings.ROOT_URLCONF = urlconf
+    _mount(settings, [path("backoffice/", backoffice.urls)])
 
     check = AdminCheck(site=backoffice)
     assert check.run(_exampleapp()) == []
+
+
+def test_run_inspects_a_custom_site_mounted_next_to_the_default_one(
+    settings,
+) -> None:
+    """With both sites mounted, ``admin:`` URL names reach the default one only."""
+    from django.contrib.admin import AdminSite
+    from django.urls import path
+
+    backoffice = AdminSite(name="backoffice")
+    backoffice.register(Author, _BrokenChangelistAdmin)
+    _mount(
+        settings,
+        [path("admin/", site.urls), path("backoffice/", backoffice.urls)],
+    )
+
+    findings = AdminCheck().run(_exampleapp())
+    assert len(findings) == 1
+    assert findings[0].severity == "ERROR"
+    assert findings[0].target == "exampleapp.Author (backoffice admin site)"
+    assert "backoffice changelist exploded" in findings[0].message
+
+
+def test_run_reaches_a_site_included_under_a_parent_namespace(settings) -> None:
+    """The views are reversed through the full namespace, then requested.
+
+    Django's own admin pages reverse ``admin:`` names at the top level, so
+    they cannot render under a parent namespace: those errors are real and
+    reported too.
+    """
+    from django.contrib.admin import AdminSite
+    from django.urls import include, path
+
+    backoffice = AdminSite(name="backoffice")
+    backoffice.register(Author, _BrokenChangelistAdmin)
+    staff_urls = ([path("backoffice/", backoffice.urls)], "staff")
+    _mount(settings, [path("staff/", include(staff_urls))])
+
+    findings = AdminCheck().run(_exampleapp())
+    assert {finding.target for finding in findings} == {
+        "exampleapp.Author (staff:backoffice admin site)"
+    }
+    messages = [finding.message for finding in findings]
+    assert any("backoffice changelist exploded" in message for message in messages)
+    assert not any("could not be reversed" in message for message in messages)
+
+
+def test_run_inspects_a_site_mounted_twice_only_once(settings) -> None:
+    from django.contrib.admin import AdminSite
+    from django.urls import path
+
+    backoffice = AdminSite(name="backoffice")
+    backoffice.register(Author, _BrokenChangelistAdmin)
+    _mount(
+        settings,
+        [path("backoffice/", backoffice.urls), path("again/", backoffice.urls)],
+    )
+
+    findings = AdminCheck().run(_exampleapp())
+    assert len(findings) == 1
+
+
+def test_run_skips_sites_that_are_not_mounted(settings) -> None:
+    """A site nobody can reach is not the project's admin."""
+    from django.urls import path
+
+    _mount(settings, [path("ok/", lambda request: None, name="ok")])
+    assert AdminCheck().run(_exampleapp()) == []
+
+
+def test_run_has_nothing_to_inspect_without_the_admin_app(settings) -> None:
+    """An API-only project must not crash the check."""
+    from django.urls import path
+
+    settings.INSTALLED_APPS = [
+        app for app in settings.INSTALLED_APPS if app != "django.contrib.admin"
+    ]
+    _mount(settings, [path("ok/", lambda request: None, name="ok")])
+    assert AdminCheck().run(None) == []
 
 
 def test_run_skips_admins_for_third_party_models() -> None:
@@ -149,7 +240,7 @@ def test_promote_superuser_sets_only_existing_attrs() -> None:
 def test_check_view_reports_unreversible_url() -> None:
     check = AdminCheck()
     findings = check._check_view(
-        Client(), "changelist", ("nope", "missing"), [], "nope.Missing"
+        Client(), "changelist", "admin:nope_missing_", [], "nope.Missing"
     )
     assert findings[0].severity == "ERROR"
     assert "could not be reversed" in findings[0].message
@@ -161,7 +252,7 @@ def test_check_view_reports_server_error_status() -> None:
         get=lambda url, **kwargs: types.SimpleNamespace(status_code=500)
     )
     findings = check._check_view(
-        fake_client, "changelist", ("exampleapp", "author"), [], "exampleapp.Author"
+        fake_client, "changelist", _AUTHOR_URL_NAME_PREFIX, [], "exampleapp.Author"
     )
     assert findings[0].severity == "ERROR"
     assert "HTTP 500" in findings[0].message
@@ -174,7 +265,7 @@ def test_check_view_reports_raised_exception() -> None:
     check = AdminCheck()
     fake_client = types.SimpleNamespace(get=boom)
     findings = check._check_view(
-        fake_client, "changelist", ("exampleapp", "author"), [], "exampleapp.Author"
+        fake_client, "changelist", _AUTHOR_URL_NAME_PREFIX, [], "exampleapp.Author"
     )
     assert findings[0].severity == "ERROR"
     assert "render exploded" in findings[0].message
@@ -190,7 +281,7 @@ def test_check_view_requests_over_https() -> None:
     check = AdminCheck()
     fake_client = types.SimpleNamespace(get=get)
     findings = check._check_view(
-        fake_client, "changelist", ("exampleapp", "author"), [], "exampleapp.Author"
+        fake_client, "changelist", _AUTHOR_URL_NAME_PREFIX, [], "exampleapp.Author"
     )
     assert findings == []
     assert calls["secure"] is True
@@ -205,7 +296,7 @@ def test_check_view_warns_on_same_path_redirect() -> None:
     check = AdminCheck()
     fake_client = types.SimpleNamespace(get=get)
     findings = check._check_view(
-        fake_client, "changelist", ("exampleapp", "author"), [], "exampleapp.Author"
+        fake_client, "changelist", _AUTHOR_URL_NAME_PREFIX, [], "exampleapp.Author"
     )
     assert len(findings) == 1
     assert findings[0].severity == "WARNING"
@@ -221,7 +312,7 @@ def test_check_view_warns_on_login_redirect() -> None:
     check = AdminCheck()
     fake_client = types.SimpleNamespace(get=get)
     findings = check._check_view(
-        fake_client, "changelist", ("exampleapp", "author"), [], "exampleapp.Author"
+        fake_client, "changelist", _AUTHOR_URL_NAME_PREFIX, [], "exampleapp.Author"
     )
     assert len(findings) == 1
     assert findings[0].severity == "WARNING"
@@ -251,7 +342,7 @@ def test_change_view_instance_failure_is_warning(monkeypatch) -> None:
 
     monkeypatch.setattr(admin_module, "make_instance", boom)
     findings = check._check_model(
-        client, request, Author, site._registry[Author], set()
+        client, request, Author, site._registry[Author], set(), "admin:"
     )
     warnings = [finding for finding in findings if finding.severity == "WARNING"]
     assert warnings
@@ -278,7 +369,7 @@ def test_change_view_instance_failure_rolls_back_partial_writes(
 
     monkeypatch.setattr(admin_module, "make_instance", partial_write_then_boom)
     findings = check._check_model(
-        client, request, Author, site._registry[Author], set()
+        client, request, Author, site._registry[Author], set(), "admin:"
     )
     assert [finding for finding in findings if finding.severity == "WARNING"]
     assert Author.objects.filter(name="leaked").exists() is False

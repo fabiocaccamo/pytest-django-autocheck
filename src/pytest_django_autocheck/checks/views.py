@@ -15,9 +15,9 @@ view never fails the project's build. Class-based views are resolved through
 ``view_class`` and decorated views are unwrapped first; when the module cannot
 be determined the view is conservatively checked.
 
-The ``admin`` namespace is skipped: the admin check already exercises those
-views with a logged-in superuser, which is the only meaningful way to request
-them. Reverse failures and broken callbacks are also ignored here because the
+Admin sites are skipped, whatever their name: the admin check already
+exercises those views with a logged-in superuser, which is the only meaningful
+way to request them. Reverse failures and broken callbacks are also ignored here because the
 urls check owns them.
 
 Like the urls check, this one starts from ``get_resolver()`` (the active
@@ -43,7 +43,10 @@ from django.urls.resolvers import URLResolver
 
 from pytest_django_autocheck.checks.shared.http import same_path_redirect
 from pytest_django_autocheck.checks.shared.scope import is_project_path
-from pytest_django_autocheck.checks.shared.urls import nested_namespace_prefix
+from pytest_django_autocheck.checks.shared.urls import (
+    is_admin_resolver,
+    nested_namespace_prefix,
+)
 from pytest_django_autocheck.registry import BaseCheck, Finding
 
 if TYPE_CHECKING:
@@ -51,8 +54,6 @@ if TYPE_CHECKING:
 
     from django.apps.config import AppConfig
     from django.urls.resolvers import URLPattern
-
-_ADMIN_NAMESPACE = "admin"
 
 
 class ViewsCheck(BaseCheck):
@@ -75,7 +76,7 @@ class ViewsCheck(BaseCheck):
             return
         for pattern in patterns:
             if isinstance(pattern, URLResolver):
-                if pattern.namespace == _ADMIN_NAMESPACE:
+                if is_admin_resolver(pattern):
                     continue
                 yield from self._iter_names(
                     pattern, nested_namespace_prefix(namespace_prefix, pattern)

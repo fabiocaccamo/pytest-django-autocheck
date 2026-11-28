@@ -1,6 +1,6 @@
 """Check: admin configuration and views are healthy.
 
-For every model of a *project* app registered on the admin site the check runs
+For every model of a *project* app registered on an admin site the check runs
 in two layers:
 
 1. attribute validation, isolated from any HTTP request: the per-request
@@ -16,8 +16,12 @@ in two layers:
 The check is generic: the superuser is built with the project's own user model
 through the shared generator, admin URLs are resolved by reverse() in the
 site's own namespace, and no assumption is made about the project under
-inspection. The admin site is injectable for testability and defaults to
-``django.contrib.admin.site``.
+inspection. Every admin site mounted in the URLconf is inspected: the default
+one, a custom-named one, several side by side, or one included under a parent
+namespace; a finding about a site other than the default one names it. A site
+that is not mounted is skipped (it cannot be reached), so a project without
+``django.contrib.admin`` has nothing to inspect. The admin site is injectable
+for testability.
 Admins registered for models defined inside a ``tests`` package (a top-level
 ``tests/`` or an app-level ``{app}/tests/``) are skipped: those are support
 models for the project's own test suite, not production models.
@@ -42,11 +46,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.test import Client, RequestFactory
-from django.urls import NoReverseMatch, reverse
+from django.urls import NoReverseMatch, get_resolver, reverse
 
 from pytest_django_autocheck.checks.shared.builders import (
     broken_factories_module_findings,
@@ -58,6 +61,7 @@ from pytest_django_autocheck.checks.shared.scope import (
     is_test_support_model,
     model_factory_paths,
 )
+from pytest_django_autocheck.checks.shared.urls import mounted_admin_sites
 from pytest_django_autocheck.registry import BaseCheck, Finding
 
 if TYPE_CHECKING:
@@ -67,6 +71,9 @@ if TYPE_CHECKING:
     from django.contrib.admin import AdminSite, ModelAdmin
     from django.db.models import Model
     from django.http import HttpRequest
+
+# Prefix of the URL names of an admin site with the default name.
+_DEFAULT_NAMESPACE_PREFIX = "admin:"
 
 _REQUEST_GETTERS = (
     "get_list_display",
@@ -82,13 +89,26 @@ class AdminCheck(BaseCheck):
     def __init__(self, site: AdminSite | None = None) -> None:
         self._site = site
 
-    @property
-    def _admin_site(self) -> AdminSite:
-        return self._site or admin.site
+    def _inspected_sites(self) -> list[tuple[str, AdminSite]]:
+        """Return the admin sites to inspect, each with its namespace prefix.
+
+        An injected site is inspected as is. Otherwise every admin site
+        mounted in the URLconf is: the default one, a custom-named one, or
+        several side by side. A site that is not mounted cannot be reached,
+        and one without registered models has nothing to inspect.
+        """
+        mounted = mounted_admin_sites(get_resolver())
+        if self._site is not None:
+            prefix = next(
+                (prefix for prefix, site in mounted if site is self._site),
+                f"{self._site.name}:",
+            )
+            mounted = [(prefix, self._site)]
+        return [(prefix, site) for prefix, site in mounted if site._registry]
 
     def run(self, app_configs: Sequence[AppConfig] | None) -> list[Finding]:
-        site = self._admin_site
-        if not site._registry:
+        sites = self._inspected_sites()
+        if not sites:
             return []
         allowed = inspected_labels(app_configs)
         # Read (and validate) the settings before anything is built, so a
@@ -121,15 +141,22 @@ class AdminCheck(BaseCheck):
             ]
 
         findings: list[Finding] = []
-        for model, admin_instance in site._registry.items():
-            options = model._meta
-            if options.app_label not in allowed:
-                continue
-            if is_test_support_model(model):
-                continue
-            findings.extend(
-                self._check_model(client, request, model, admin_instance, excluded)
-            )
+        for namespace_prefix, site in sites:
+            for model, admin_instance in site._registry.items():
+                if model._meta.app_label not in allowed:
+                    continue
+                if is_test_support_model(model):
+                    continue
+                findings.extend(
+                    self._check_model(
+                        client,
+                        request,
+                        model,
+                        admin_instance,
+                        excluded,
+                        namespace_prefix,
+                    )
+                )
         return findings
 
     @staticmethod
@@ -164,15 +191,18 @@ class AdminCheck(BaseCheck):
         model: type[Model],
         admin_instance: ModelAdmin,
         excluded: set[str],
+        namespace_prefix: str,
     ) -> list[Finding]:
         options = model._meta
-        target = f"{options.app_label}.{model.__name__}"
-        model_key = (options.app_label, options.model_name)
+        target = self._target(model, namespace_prefix)
+        url_name_prefix = f"{namespace_prefix}{options.app_label}_{options.model_name}_"
 
         findings: list[Finding] = []
         findings.extend(self._check_config(request, admin_instance, target))
-        findings.extend(self._check_view(client, "changelist", model_key, [], target))
-        findings.extend(self._check_view(client, "add", model_key, [], target))
+        findings.extend(
+            self._check_view(client, "changelist", url_name_prefix, [], target)
+        )
+        findings.extend(self._check_view(client, "add", url_name_prefix, [], target))
 
         if options.label_lower in excluded:
             findings.append(
@@ -207,9 +237,21 @@ class AdminCheck(BaseCheck):
             return findings
 
         findings.extend(
-            self._check_view(client, "change", model_key, [instance.pk], target)
+            self._check_view(client, "change", url_name_prefix, [instance.pk], target)
         )
         return findings
+
+    @staticmethod
+    def _target(model: type[Model], namespace_prefix: str) -> str:
+        """Name the model, and its admin site when it is not the default one.
+
+        The same model can be registered on several sites: without the site
+        a finding could not be traced back to its admin.
+        """
+        label = f"{model._meta.app_label}.{model.__name__}"
+        if namespace_prefix == _DEFAULT_NAMESPACE_PREFIX:
+            return label
+        return f"{label} ({namespace_prefix.removesuffix(':')} admin site)"
 
     def _check_config(
         self,
@@ -250,14 +292,12 @@ class AdminCheck(BaseCheck):
         self,
         client: Client,
         view: str,
-        model_key: tuple[str, str],
+        url_name_prefix: str,
         args: list[object],
         target: str,
     ) -> list[Finding]:
-        app_label, model_name = model_key
-        url_name = f"{self._admin_site.name}:{app_label}_{model_name}_{view}"
         try:
-            url = reverse(url_name, args=args)
+            url = reverse(f"{url_name_prefix}{view}", args=args)
         except NoReverseMatch as error:
             return [
                 Finding(
