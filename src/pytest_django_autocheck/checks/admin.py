@@ -48,7 +48,10 @@ from django.db import transaction
 from django.test import Client, RequestFactory
 from django.urls import NoReverseMatch, reverse
 
-from pytest_django_autocheck.checks.shared.builders import make_instance
+from pytest_django_autocheck.checks.shared.builders import (
+    broken_factories_module_findings,
+    make_instance,
+)
 from pytest_django_autocheck.checks.shared.scope import (
     excluded_model_labels,
     inspected_labels,
@@ -93,6 +96,12 @@ class AdminCheck(BaseCheck):
         # superuser setup. A configured factory wins over the exclusion: it
         # makes the model checkable after all.
         excluded = excluded_model_labels() - set(model_factory_paths())
+        # A broken factories module would fail the superuser and every
+        # instance built with it: report it once, on the module, instead of
+        # as a failed superuser setup.
+        broken_factories = broken_factories_module_findings(self.name)
+        if broken_factories:
+            return broken_factories
 
         try:
             user = self._build_superuser()

@@ -21,7 +21,8 @@ and standard import, never on a fixed folder layout, and is a no-op when
 ``factory_boy`` is not installed in the project. Only project apps are
 scanned, so a dependency's factories never get in the way; a project factories
 module that exists but fails to import raises instead of silently falling
-back to random data.
+back to random data. The checks report such a module once per run, through
+:func:`broken_factories_module_findings`, before building any instance.
 """
 
 from __future__ import annotations
@@ -31,16 +32,22 @@ from typing import TYPE_CHECKING
 
 from django.utils.module_loading import import_string
 
-from pytest_django_autocheck.checks.shared.modules import import_optional_module
+from pytest_django_autocheck.checks.shared.modules import (
+    import_optional_module,
+    import_optional_module_or_report,
+)
 from pytest_django_autocheck.checks.shared.scope import (
     configured_model_factory_paths,
     project_app_configs,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from types import ModuleType
 
     from django.db.models import Model
+
+    from pytest_django_autocheck.registry import Finding
 
 
 def make_instance(model: type[Model]) -> Model:
@@ -87,16 +94,36 @@ def _discover_factories() -> dict[type[Model], type]:
         return {}
 
     mapping: dict[type[Model], type] = {}
-    for app_config in project_app_configs():
-        for module_name in (
-            f"{app_config.name}.factories",
-            f"{app_config.name}.tests.factories",
-        ):
-            module = import_optional_module(module_name)
-            if module is None:
-                continue
-            _collect_factories(module, base, mapping)
+    for module_name in _factories_module_names():
+        module = import_optional_module(module_name)
+        if module is None:
+            continue
+        _collect_factories(module, base, mapping)
     return mapping
+
+
+def broken_factories_module_findings(check_name: str) -> list[Finding]:
+    """Report, for ``check_name``, the factories modules that fail to import.
+
+    Checks call this once per run, before building any instance: a broken
+    module is then reported once, targeting the module itself, instead of
+    failing every instance built afterwards.
+    """
+    if _factory_base() is None:
+        return []
+    findings: list[Finding] = []
+    for module_name in _factories_module_names():
+        _module, module_findings = import_optional_module_or_report(
+            check_name, module_name
+        )
+        findings.extend(module_findings)
+    return findings
+
+
+def _factories_module_names() -> Iterator[str]:
+    for app_config in project_app_configs():
+        yield f"{app_config.name}.factories"
+        yield f"{app_config.name}.tests.factories"
 
 
 def _factory_base() -> type | None:

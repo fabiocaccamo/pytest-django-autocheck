@@ -141,7 +141,10 @@ generator prefers the project's own `factory_boy` factories when present
 (looked up in `<app>.factories` or `<app>.tests.factories`): they already
 encode domain rules, which avoids false positives. Falls back to
 [model_bakery](https://model-bakery.readthedocs.io/) when no factory is found.
-`factory_boy` is optional; discovery is a no-op if it's not installed.
+`factory_boy` is optional; discovery is a no-op if it's not installed. A
+project factories module that exists but fails to import is reported once, as
+an `ERROR` on the module, and no instance is built: generated data never
+silently replaces factories that broke.
 
 When neither a factory nor generated data can satisfy a model's domain
 constraints, point `PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES` at your own

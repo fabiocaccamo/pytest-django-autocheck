@@ -137,13 +137,32 @@ def test_discovery_scans_project_apps_only(monkeypatch) -> None:
 
 
 def test_broken_factories_module_raises_instead_of_falling_back(
-    monkeypatch,
+    broken_factories_module,
 ) -> None:
     """Random data must never silently replace a factories module that broke."""
-
-    def broken(name):
-        raise ImportError("cannot import name 'Removed'")
-
-    monkeypatch.setattr(builders, "import_optional_module", broken)
-    with pytest.raises(ImportError, match="Removed"):
+    with pytest.raises(ImportError, match="NoSuchFactoryBase"):
         builders.make_instance(Author)
+
+
+def test_broken_factories_module_is_reported_once_on_the_module(
+    broken_factories_module,
+) -> None:
+    findings = builders.broken_factories_module_findings("models")
+    assert len(findings) == 1
+    assert findings[0].check_name == "models"
+    assert findings[0].severity == "ERROR"
+    assert findings[0].target == broken_factories_module
+    assert "could not import the module: ImportError" in findings[0].message
+    assert "NoSuchFactoryBase" in findings[0].message
+
+
+def test_importable_factories_modules_have_no_findings() -> None:
+    assert builders.broken_factories_module_findings("models") == []
+
+
+def test_broken_factories_module_is_ignored_without_factory_boy(
+    broken_factories_module, monkeypatch
+) -> None:
+    """Without ``factory_boy`` the factories modules are never imported."""
+    monkeypatch.setitem(sys.modules, "factory.django", None)
+    assert builders.broken_factories_module_findings("models") == []

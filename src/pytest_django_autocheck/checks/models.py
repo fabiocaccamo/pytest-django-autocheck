@@ -19,7 +19,9 @@ excluded: the factory makes it checkable, so it wins over the exclusion.
 The generation is generic: it prefers the project's own ``factory_boy``
 factories when present and falls back to ``model_bakery``, which resolves
 required fields and foreign keys recursively, with no assumption about the
-project under inspection.
+project under inspection. A project factories module that fails to import is
+reported once, on the module, and no instance is built: every model would
+otherwise fail with the same misattributed error.
 """
 
 from __future__ import annotations
@@ -29,7 +31,10 @@ from typing import TYPE_CHECKING
 from django.apps import apps
 from django.db import transaction
 
-from pytest_django_autocheck.checks.shared.builders import make_instance
+from pytest_django_autocheck.checks.shared.builders import (
+    broken_factories_module_findings,
+    make_instance,
+)
 from pytest_django_autocheck.checks.shared.scope import (
     excluded_model_labels,
     inspected_labels,
@@ -53,6 +58,11 @@ class ModelsCheck(BaseCheck):
         # A configured factory wins over the exclusion: it makes the model
         # checkable after all.
         excluded = excluded_model_labels() - set(model_factory_paths())
+        # A broken factories module would fail every instance built with it:
+        # report it once, on the module, and build nothing.
+        broken_factories = broken_factories_module_findings(self.name)
+        if broken_factories:
+            return broken_factories
         for model in self._iter_models(app_configs):
             target = f"{model._meta.app_label}.{model.__name__}"
             if model._meta.label_lower in excluded:

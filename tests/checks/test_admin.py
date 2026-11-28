@@ -113,6 +113,18 @@ def test_run_fails_loudly_on_misconfigured_factories() -> None:
         AdminCheck().run(_exampleapp())
 
 
+def test_broken_factories_module_is_an_error_not_a_skipped_superuser(
+    broken_factories_module,
+) -> None:
+    """A broken factories module must fail the check, not skip it as a WARNING."""
+    findings = AdminCheck().run(_exampleapp())
+    assert len(findings) == 1
+    assert findings[0].check_name == "admin"
+    assert findings[0].severity == "ERROR"
+    assert findings[0].target == broken_factories_module
+    assert "NoSuchFactoryBase" in findings[0].message
+
+
 def test_run_warns_when_superuser_setup_fails(monkeypatch) -> None:
     check = AdminCheck()
 

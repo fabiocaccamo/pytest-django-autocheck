@@ -98,6 +98,23 @@ def test_instance_creation_failure_is_reported(monkeypatch) -> None:
     assert "cannot build" in findings[0].message
 
 
+def test_broken_factories_module_is_reported_once_and_nothing_is_built(
+    broken_factories_module, monkeypatch
+) -> None:
+    """One finding on the module, not one misattributed finding per model."""
+
+    def unexpected(model):
+        raise AssertionError("no instance must be built with broken factories")
+
+    monkeypatch.setattr(models_module, "make_instance", unexpected)
+    findings = ModelsCheck().run(_exampleapp())
+    assert len(findings) == 1
+    assert findings[0].check_name == "models"
+    assert findings[0].severity == "ERROR"
+    assert findings[0].target == broken_factories_module
+    assert "NoSuchFactoryBase" in findings[0].message
+
+
 def test_instance_creation_failure_rolls_back_partial_writes(
     monkeypatch,
 ) -> None:
