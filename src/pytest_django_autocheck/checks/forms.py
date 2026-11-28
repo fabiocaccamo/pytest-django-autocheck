@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING
 
 from django.forms import ModelForm
 
-from pytest_django_autocheck.checks.shared.modules import import_optional_module
+from pytest_django_autocheck.checks.shared.modules import (
+    import_optional_module_or_report,
+)
 from pytest_django_autocheck.checks.shared.scope import project_apps
 from pytest_django_autocheck.registry import BaseCheck, Finding
 
@@ -39,21 +41,9 @@ class FormsCheck(BaseCheck):
         return findings
 
     def _check_module(self, module_name: str) -> list[Finding]:
-        try:
-            module = import_optional_module(module_name)
-        except Exception as error:  # noqa: BLE001 - reported as a finding
-            return [
-                Finding(
-                    self.name,
-                    "ERROR",
-                    module_name,
-                    f"could not import the module: {type(error).__name__}: {error}",
-                    error,
-                )
-            ]
+        module, findings = import_optional_module_or_report(self.name, module_name)
         if module is None:
-            return []
-        findings: list[Finding] = []
+            return findings
         for form_class in self._collect_forms(module):
             findings.extend(self._check_form(form_class))
         return findings

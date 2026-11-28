@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING
 
+from pytest_django_autocheck.registry import Finding
+
 if TYPE_CHECKING:
     from types import ModuleType
 
@@ -25,3 +27,26 @@ def import_optional_module(name: str) -> ModuleType | None:
         if missing is not None and (name == missing or name.startswith(f"{missing}.")):
             return None
         raise
+
+
+def import_optional_module_or_report(
+    check_name: str, name: str
+) -> tuple[ModuleType | None, list[Finding]]:
+    """Import ``name`` for ``check_name``, reporting a module that fails to import.
+
+    Returns the module (``None`` when it does not exist) and the findings: an
+    existing module that fails to import yields a single ``ERROR`` targeting
+    the module itself, since nothing it defines can be inspected.
+    """
+    try:
+        return import_optional_module(name), []
+    except Exception as error:  # noqa: BLE001 - reported as a finding
+        return None, [
+            Finding(
+                check_name,
+                "ERROR",
+                name,
+                f"could not import the module: {type(error).__name__}: {error}",
+                error,
+            )
+        ]
