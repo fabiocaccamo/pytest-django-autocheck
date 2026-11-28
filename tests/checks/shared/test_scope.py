@@ -33,29 +33,31 @@ def test_excluded_model_labels_rejects_unknown_labels() -> None:
         scope.excluded_model_labels()
 
 
-def test_model_factory_paths_defaults_to_empty_dict() -> None:
-    assert scope.model_factory_paths() == {}
+def test_validated_model_factory_paths_defaults_to_empty_dict() -> None:
+    assert scope.validated_model_factory_paths() == {}
 
 
 @override_settings(
     PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES={"ExampleApp.Author": "x.make_author"}
 )
-def test_model_factory_paths_lowercases_labels() -> None:
-    assert scope.model_factory_paths() == {"exampleapp.author": "x.make_author"}
+def test_validated_model_factory_paths_lowercases_labels() -> None:
+    assert scope.validated_model_factory_paths() == {
+        "exampleapp.author": "x.make_author"
+    }
 
 
 @override_settings(PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES=["exampleapp.Author"])
-def test_model_factory_paths_rejects_non_dicts() -> None:
+def test_validated_model_factory_paths_rejects_non_dicts() -> None:
     with pytest.raises(ImproperlyConfigured, match="must be a dict"):
-        scope.model_factory_paths()
+        scope.validated_model_factory_paths()
 
 
 @override_settings(
     PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES={"biling.Plan": "x.make_plan"}
 )
-def test_model_factory_paths_rejects_unknown_labels() -> None:
+def test_validated_model_factory_paths_rejects_unknown_labels() -> None:
     with pytest.raises(ImproperlyConfigured, match="biling.plan"):
-        scope.model_factory_paths()
+        scope.validated_model_factory_paths()
 
 
 @override_settings(

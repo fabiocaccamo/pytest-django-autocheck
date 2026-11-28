@@ -74,7 +74,7 @@ def excluded_model_labels() -> set[str]:
     return labels
 
 
-def model_factory_paths() -> dict[str, str]:
+def validated_model_factory_paths() -> dict[str, str]:
     """Return lowercased label -> dotted path from ``MODELS_FACTORIES``.
 
     The labels are validated against the installed models: checks call this
@@ -89,7 +89,7 @@ def configured_model_factory_paths() -> dict[str, str]:
     """Return ``MODELS_FACTORIES`` lowercased, without validating its labels.
 
     Cheap enough to be read for every generated instance, unlike
-    :func:`model_factory_paths`, which walks every installed model.
+    :func:`validated_model_factory_paths`, which walks every installed model.
     """
     value = get_setting("MODELS_FACTORIES")
     if not isinstance(value, dict):

@@ -59,7 +59,7 @@ from pytest_django_autocheck.checks.shared.scope import (
     excluded_model_labels,
     inspected_labels,
     is_test_support_model,
-    model_factory_paths,
+    validated_model_factory_paths,
 )
 from pytest_django_autocheck.checks.shared.urls import mounted_admin_sites
 from pytest_django_autocheck.registry import BaseCheck, Finding
@@ -115,7 +115,7 @@ class AdminCheck(BaseCheck):
         # misconfiguration fails loudly instead of being reported as a failed
         # superuser setup. A configured factory wins over the exclusion: it
         # makes the model checkable after all.
-        excluded = excluded_model_labels() - set(model_factory_paths())
+        excluded = excluded_model_labels() - set(validated_model_factory_paths())
         # A broken factories module would fail the superuser and every
         # instance built with it: report it once, on the module, instead of
         # as a failed superuser setup.
