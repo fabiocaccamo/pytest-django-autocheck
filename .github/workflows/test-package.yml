@@ -79,6 +79,9 @@ jobs:
 
     runs-on: ${{ matrix.os }}
 
+    # the suite runs real subprocesses: a hung one must not hold the runner
+    timeout-minutes: 20
+
     steps:
 
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,6 +129,8 @@ jobs:
         include: ${{ fromJson(needs.prepare.outputs.matrix-postgres) }}
 
     runs-on: ubuntu-latest
+
+    timeout-minutes: 20
 
     services:
       postgres:
