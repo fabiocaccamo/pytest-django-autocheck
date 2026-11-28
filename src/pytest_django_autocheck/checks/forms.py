@@ -76,16 +76,16 @@ class FormsCheck(BaseCheck):
 
     @staticmethod
     def _collect_forms(module: ModuleType) -> Iterator[type[ModelForm]]:
-        for obj in vars(module).values():
+        for member in vars(module).values():
             if not (
-                isinstance(obj, type)
-                and issubclass(obj, ModelForm)
-                and obj is not ModelForm
+                isinstance(member, type)
+                and issubclass(member, ModelForm)
+                and member is not ModelForm
             ):
                 continue
-            if obj.__module__ != module.__name__:
+            if member.__module__ != module.__name__:
                 continue
-            meta = getattr(obj, "_meta", None)
+            meta = getattr(member, "_meta", None)
             if meta is None or getattr(meta, "model", None) is None:
                 continue
-            yield obj
+            yield member

@@ -283,5 +283,5 @@ def test_run_warns_on_prepend_www_redirects(settings) -> None:
     check = ViewsCheck()
     findings = check.run(None)
     assert findings
-    assert all(f.severity == "WARNING" for f in findings)
-    assert any("www.testserver" in f.message for f in findings)
+    assert all(finding.severity == "WARNING" for finding in findings)
+    assert any("www.testserver" in finding.message for finding in findings)

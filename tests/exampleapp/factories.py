@@ -20,7 +20,7 @@ class AuthorFactory(factory.django.DjangoModelFactory):
     class Meta:
         model = Author
 
-    name = factory.Sequence(lambda n: f"Author {n}")
+    name = factory.Sequence(lambda number: f"Author {number}")
 
 
 class AuthorAltFactory(factory.django.DjangoModelFactory):
@@ -29,12 +29,12 @@ class AuthorAltFactory(factory.django.DjangoModelFactory):
     class Meta:
         model = Author
 
-    name = factory.Sequence(lambda n: f"Alt author {n}")
+    name = factory.Sequence(lambda number: f"Alt author {number}")
 
 
 class BookFactory(factory.django.DjangoModelFactory):
     class Meta:
         model = Book
 
-    title = factory.Sequence(lambda n: f"Book {n}")
+    title = factory.Sequence(lambda number: f"Book {number}")
     author = factory.SubFactory(AuthorFactory)

@@ -32,7 +32,7 @@ def test_clean_models_have_no_findings() -> None:
 def test_run_on_whole_project_has_no_errors() -> None:
     check = ModelsCheck()
     findings = check.run(None)
-    assert [f for f in findings if f.severity == "ERROR"] == []
+    assert [finding for finding in findings if finding.severity == "ERROR"] == []
 
 
 def test_proxy_and_unmanaged_models_are_skipped() -> None:
@@ -60,10 +60,10 @@ def test_excluded_models_are_reported_as_info_and_never_built(monkeypatch) -> No
     monkeypatch.setattr(models_module, "make_instance", guarded)
     check = ModelsCheck()
     findings = check.run(_exampleapp())
-    infos = [f for f in findings if f.severity == "INFO"]
-    assert [f.target for f in infos] == ["exampleapp.Author"]
+    infos = [finding for finding in findings if finding.severity == "INFO"]
+    assert [finding.target for finding in infos] == ["exampleapp.Author"]
     assert "PYTEST_DJANGO_AUTOCHECK_MODELS_EXCLUDE" in infos[0].message
-    assert [f for f in findings if f.severity != "INFO"] == []
+    assert [finding for finding in findings if finding.severity != "INFO"] == []
 
 
 @override_settings(
@@ -94,7 +94,7 @@ def test_instance_creation_failure_is_reported(monkeypatch) -> None:
     check = ModelsCheck()
     findings = check.run(_exampleapp())
     assert findings
-    assert all(f.severity == "ERROR" for f in findings)
+    assert all(finding.severity == "ERROR" for finding in findings)
     assert "cannot build" in findings[0].message
 
 
@@ -129,7 +129,7 @@ def test_str_failure_is_reported(monkeypatch) -> None:
     check = ModelsCheck()
     findings = check.run(_exampleapp())
     assert findings
-    assert all(f.severity == "ERROR" for f in findings)
+    assert all(finding.severity == "ERROR" for finding in findings)
     assert "str() raised an exception: bad str" in findings[0].message
 
 
@@ -142,5 +142,8 @@ def test_repr_failure_is_reported(monkeypatch) -> None:
     check = ModelsCheck()
     findings = check.run(_exampleapp())
     assert findings
-    assert all(f.severity == "ERROR" for f in findings)
-    assert any("repr() raised an exception: bad repr" in f.message for f in findings)
+    assert all(finding.severity == "ERROR" for finding in findings)
+    assert any(
+        "repr() raised an exception: bad repr" in finding.message
+        for finding in findings
+    )

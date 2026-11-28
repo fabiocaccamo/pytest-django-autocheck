@@ -15,7 +15,7 @@ def test_check_metadata() -> None:
 def test_clean_project_has_no_errors() -> None:
     check = UrlsCheck()
     findings = check.run(None)
-    assert [f for f in findings if f.severity == "ERROR"] == []
+    assert [finding for finding in findings if finding.severity == "ERROR"] == []
 
 
 def test_broken_include_is_reported() -> None:

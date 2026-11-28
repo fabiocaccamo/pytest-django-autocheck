@@ -176,7 +176,8 @@ def test_project_apps_filters_explicit_configs() -> None:
         apps.get_app_config("exampleapp"),
         apps.get_app_config("auth"),
     ]
-    assert [c.label for c in scope.project_apps(configs)] == ["exampleapp"]
+    labels = [config.label for config in scope.project_apps(configs)]
+    assert labels == ["exampleapp"]
 
 
 def test_inspected_labels_defaults_to_project_apps() -> None:

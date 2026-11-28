@@ -158,15 +158,15 @@ def test_is_migration_failure_true_for_migrations_frames() -> None:
 
     try:
         RunPython("not a callable")
-    except Exception as exc:  # noqa: BLE001
-        assert probe._is_migration_failure(exc) is True
+    except Exception as error:  # noqa: BLE001
+        assert probe._is_migration_failure(error) is True
 
 
 def test_is_migration_failure_false_for_other_frames() -> None:
     try:
         raise ValueError("permission denied")
-    except ValueError as exc:
-        assert probe._is_migration_failure(exc) is False
+    except ValueError as error:
+        assert probe._is_migration_failure(error) is False
 
 
 def test_main_returns_migration_error_when_cycle_fails() -> None:

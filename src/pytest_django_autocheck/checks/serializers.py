@@ -92,15 +92,17 @@ class SerializersCheck(BaseCheck):
 
     @staticmethod
     def _collect_serializers(module: ModuleType, base: type) -> Iterator[type]:
-        for obj in vars(module).values():
+        for member in vars(module).values():
             if not (
-                isinstance(obj, type) and issubclass(obj, base) and obj is not base
+                isinstance(member, type)
+                and issubclass(member, base)
+                and member is not base
             ):
                 continue
-            if obj.__module__ != module.__name__:
+            if member.__module__ != module.__name__:
                 continue
-            meta_model = getattr(getattr(obj, "Meta", None), "model", None)
-            declared = getattr(obj, "_declared_fields", {})
+            meta_model = getattr(getattr(member, "Meta", None), "model", None)
+            declared = getattr(member, "_declared_fields", {})
             if meta_model is None and not declared:
                 continue
-            yield obj
+            yield member

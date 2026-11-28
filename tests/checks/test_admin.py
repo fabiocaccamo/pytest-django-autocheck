@@ -33,7 +33,7 @@ def test_registered_admins_render() -> None:
 def test_run_on_whole_project_has_no_errors() -> None:
     check = AdminCheck()
     findings = check.run(None)
-    assert [f for f in findings if f.severity == "ERROR"] == []
+    assert [finding for finding in findings if finding.severity == "ERROR"] == []
 
 
 def test_run_skips_when_no_models_registered() -> None:
@@ -97,10 +97,10 @@ def test_excluded_models_skip_only_the_change_view(monkeypatch) -> None:
     monkeypatch.setattr(admin_module, "make_instance", guarded)
     check = AdminCheck()
     findings = check.run(_exampleapp())
-    infos = [f for f in findings if f.severity == "INFO"]
-    assert [f.target for f in infos] == ["exampleapp.Author"]
+    infos = [finding for finding in findings if finding.severity == "INFO"]
+    assert [finding.target for finding in infos] == ["exampleapp.Author"]
     assert "change view" in infos[0].message
-    assert [f for f in findings if f.severity != "INFO"] == []
+    assert [finding for finding in findings if finding.severity != "INFO"] == []
 
 
 @override_settings(
@@ -241,7 +241,7 @@ def test_change_view_instance_failure_is_warning(monkeypatch) -> None:
     findings = check._check_model(
         client, request, Author, site._registry[Author], set()
     )
-    warnings = [f for f in findings if f.severity == "WARNING"]
+    warnings = [finding for finding in findings if finding.severity == "WARNING"]
     assert warnings
     assert "no instance" in warnings[0].message
 
@@ -268,7 +268,7 @@ def test_change_view_instance_failure_rolls_back_partial_writes(
     findings = check._check_model(
         client, request, Author, site._registry[Author], set()
     )
-    assert [f for f in findings if f.severity == "WARNING"]
+    assert [finding for finding in findings if finding.severity == "WARNING"]
     assert Author.objects.filter(name="leaked").exists() is False
 
 

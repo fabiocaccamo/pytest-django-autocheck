@@ -29,7 +29,7 @@ def test_run_on_whole_project_has_no_errors() -> None:
     check = MigrationsCheck()
     with patch.object(check, "_inspect_database", return_value=[]):
         findings = check.run(None)
-    assert [f for f in findings if f.severity == "ERROR"] == []
+    assert [finding for finding in findings if finding.severity == "ERROR"] == []
 
 
 def test_inspect_runpython_irreversible() -> None:
@@ -69,7 +69,7 @@ def test_inspect_distinguishes_multiple_noop_operations() -> None:
         RunPython(lambda apps, schema: None, RunPython.noop),
     ]
     findings = check._inspect(ops, "app.0001")
-    messages = [f.message for f in findings]
+    messages = [finding.message for finding in findings]
     assert len(messages) == len(set(messages)) == 3
     assert "at index 0" in messages[0]
     assert "RunSQL operation at index 1" in messages[1]

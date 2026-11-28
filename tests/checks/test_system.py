@@ -21,7 +21,7 @@ def test_check_metadata() -> None:
 def test_clean_project_has_no_errors() -> None:
     check = SystemChecksCheck()
     findings = check.run(None)
-    assert [f for f in findings if f.severity == "ERROR"] == []
+    assert [finding for finding in findings if finding.severity == "ERROR"] == []
 
 
 def test_severity_mapping(monkeypatch) -> None:
@@ -31,10 +31,10 @@ def test_severity_mapping(monkeypatch) -> None:
         Info("an info", id="x.I001"),
     ]
     monkeypatch.setattr(
-        system_module.django_checks, "run_checks", lambda **kw: messages
+        system_module.django_checks, "run_checks", lambda **kwargs: messages
     )
     findings = SystemChecksCheck().run(_exampleapp())
-    severities = {f.target: f.severity for f in findings}
+    severities = {finding.target: finding.severity for finding in findings}
     assert severities["x.E001"] == "ERROR"
     assert severities["x.W001"] == "WARNING"
     assert severities["x.I001"] == "INFO"
@@ -53,7 +53,7 @@ def test_debug_level_maps_to_info() -> None:
 def test_target_uses_object_when_present(monkeypatch) -> None:
     message = Error("broken", obj="myapp.MyModel", id="m.E001", hint="fix it")
     monkeypatch.setattr(
-        system_module.django_checks, "run_checks", lambda **kw: [message]
+        system_module.django_checks, "run_checks", lambda **kwargs: [message]
     )
     findings = SystemChecksCheck().run(None)
     assert findings[0].target == "myapp.MyModel"
@@ -64,7 +64,7 @@ def test_target_uses_object_when_present(monkeypatch) -> None:
 def test_target_falls_back_to_system_without_id(monkeypatch) -> None:
     message = Error("no id and no obj")
     monkeypatch.setattr(
-        system_module.django_checks, "run_checks", lambda **kw: [message]
+        system_module.django_checks, "run_checks", lambda **kwargs: [message]
     )
     findings = SystemChecksCheck().run(None)
     assert findings[0].target == "system"
@@ -75,7 +75,7 @@ def test_deploy_disabled_by_default(monkeypatch) -> None:
     monkeypatch.setattr(
         system_module.django_checks,
         "run_checks",
-        lambda **kw: captured.update(kw) or [],
+        lambda **kwargs: captured.update(kwargs) or [],
     )
     SystemChecksCheck().run(None)
     assert captured["include_deployment_checks"] is False
@@ -87,7 +87,7 @@ def test_deploy_enabled_includes_deployment_checks(monkeypatch) -> None:
     monkeypatch.setattr(
         system_module.django_checks,
         "run_checks",
-        lambda **kw: captured.update(kw) or [],
+        lambda **kwargs: captured.update(kwargs) or [],
     )
     SystemChecksCheck().run(None)
     assert captured["include_deployment_checks"] is True

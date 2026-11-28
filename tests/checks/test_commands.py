@@ -54,7 +54,7 @@ def test_create_parser_failure_is_reported(monkeypatch) -> None:
             raise ValueError("bad arguments")
 
     monkeypatch.setattr(
-        commands_module, "load_command_class", lambda a, n: BoomCommand()
+        commands_module, "load_command_class", lambda app_name, name: BoomCommand()
     )
     check = ManagementCommandsCheck()
     findings = check._check_command("tests.exampleapp", "noop")
@@ -71,7 +71,9 @@ def test_run_checks_the_project_command(monkeypatch) -> None:
         return []
 
     monkeypatch.setattr(
-        ManagementCommandsCheck, "_check_command", lambda self, a, n: record(a, n)
+        ManagementCommandsCheck,
+        "_check_command",
+        lambda self, app_name, name: record(app_name, name),
     )
     ManagementCommandsCheck().run(None)
     assert ("tests.exampleapp", "noop") in checked

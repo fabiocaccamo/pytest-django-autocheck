@@ -132,7 +132,10 @@ def test_modifyitems_does_not_warn_when_project_apps_are_detected(
         plugin, "_build_item", lambda session, check: f"item::{check.name}"
     )
     plugin.pytest_collection_modifyitems(session="session", config=config, items=[])
-    assert [w for w in recwarn if w.category is plugin.AutocheckWarning] == []
+    autocheck_warnings = [
+        warning for warning in recwarn if warning.category is plugin.AutocheckWarning
+    ]
+    assert autocheck_warnings == []
 
 
 def test_skip_alone_implies_autocheck() -> None:
@@ -386,7 +389,9 @@ def test_load_initial_conftests_skips_when_configured(monkeypatch) -> None:
     monkeypatch.setattr(
         plugin, "_autodiscover_settings", lambda args: called.append(args)
     )
-    monkeypatch.setattr(plugin, "_settings_already_configured", lambda c, a: True)
+    monkeypatch.setattr(
+        plugin, "_settings_already_configured", lambda config, args: True
+    )
     plugin.pytest_load_initial_conftests(_FakeConfig(), None, ["--autocheck"])
     assert called == []
 
@@ -396,6 +401,8 @@ def test_load_initial_conftests_discovers_when_unconfigured(monkeypatch) -> None
     monkeypatch.setattr(
         plugin, "_autodiscover_settings", lambda args: called.append(args)
     )
-    monkeypatch.setattr(plugin, "_settings_already_configured", lambda c, a: False)
+    monkeypatch.setattr(
+        plugin, "_settings_already_configured", lambda config, args: False
+    )
     plugin.pytest_load_initial_conftests(_FakeConfig(), None, ["--autocheck"])
     assert called == [["--autocheck"]]

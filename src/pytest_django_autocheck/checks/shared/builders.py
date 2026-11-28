@@ -112,9 +112,11 @@ def _collect_factories(
     base: type,
     mapping: dict[type[Model], type],
 ) -> None:
-    for obj in vars(module).values():
-        if not (isinstance(obj, type) and issubclass(obj, base) and obj is not base):
+    for member in vars(module).values():
+        if not (
+            isinstance(member, type) and issubclass(member, base) and member is not base
+        ):
             continue
-        model = getattr(getattr(obj, "_meta", None), "model", None)
+        model = getattr(getattr(member, "_meta", None), "model", None)
         if model is not None and model not in mapping:
-            mapping[model] = obj
+            mapping[model] = member

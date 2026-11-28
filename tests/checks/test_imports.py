@@ -28,7 +28,7 @@ def test_clean_app_has_no_findings() -> None:
 def test_run_on_whole_project_has_no_errors() -> None:
     check = ImportsCheck()
     findings = check.run(None)
-    assert [f for f in findings if f.severity == "ERROR"] == []
+    assert [finding for finding in findings if finding.severity == "ERROR"] == []
 
 
 def test_iter_modules_discovers_app_modules() -> None:
@@ -216,7 +216,7 @@ def test_run_reports_failing_module(monkeypatch) -> None:
     monkeypatch.setattr(imports_module.importlib, "import_module", boom)
     findings = check.run(_exampleapp())
     assert findings
-    assert all(f.severity == "ERROR" for f in findings)
+    assert all(finding.severity == "ERROR" for finding in findings)
 
 
 @pytest.mark.parametrize(
