@@ -9,7 +9,11 @@ from _pytest.outcomes import Failed
 from django.core.exceptions import ImproperlyConfigured
 
 from pytest_django_autocheck import __version__, plugin
-from pytest_django_autocheck.registry import Finding
+from pytest_django_autocheck.registry import (
+    DuplicateCheckError,
+    Finding,
+    InvalidEntryPointError,
+)
 
 
 def test_version_is_exposed() -> None:
@@ -87,6 +91,29 @@ def test_modifyitems_reports_missing_settings_as_usage_errors(monkeypatch) -> No
     )
     monkeypatch.setattr(plugin, "get_checks", unconfigured)
     with pytest.raises(pytest.UsageError, match="settings are not configured"):
+        plugin.pytest_collection_modifyitems(session="session", config=config, items=[])
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        DuplicateCheckError("a check named 'admin' is already registered."),
+        InvalidEntryPointError("entry point 'broken' must provide a check."),
+    ],
+)
+def test_modifyitems_reports_registration_errors_as_usage_errors(
+    monkeypatch, error
+) -> None:
+    def unregistrable(only, skip):
+        raise error
+
+    config = types.SimpleNamespace(
+        option=types.SimpleNamespace(
+            autocheck=True, autocheck_only=[], autocheck_skip=[]
+        )
+    )
+    monkeypatch.setattr(plugin, "get_checks", unregistrable)
+    with pytest.raises(pytest.UsageError, match=str(error)):
         plugin.pytest_collection_modifyitems(session="session", config=config, items=[])
 
 

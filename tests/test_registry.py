@@ -7,8 +7,11 @@ import pytest
 
 from pytest_django_autocheck.registry import (
     BaseCheck,
+    CheckRegistrationError,
     CheckRegistry,
+    DuplicateCheckError,
     Finding,
+    InvalidEntryPointError,
     load_builtin_checks,
     load_entry_point_checks,
     registry,
@@ -120,12 +123,81 @@ def test_entry_point_reusing_a_builtin_name_is_rejected(
     assert names.count("admin") == 1
 
 
+def test_entry_point_name_collision_leaves_nothing_registered(
+    monkeypatch, _entry_point
+) -> None:
+    """A valid entry point must not stay registered, nor take the blame later."""
+
+    class Impostor(BaseCheck):
+        name = "admin"
+
+    load_builtin_checks()
+    monkeypatch.setattr(
+        importlib.metadata,
+        "entry_points",
+        lambda group: [_FakeEntryPoint(_ThirdPartyCheck), _FakeEntryPoint(Impostor)],
+    )
+    with pytest.raises(DuplicateCheckError, match="'admin' is already registered"):
+        load_entry_point_checks()
+    assert "third_party" not in {check.name for check in registry.checks}
+    with pytest.raises(DuplicateCheckError, match="'admin' is already registered"):
+        load_entry_point_checks()
+
+
+def test_entry_points_sharing_a_name_are_rejected(monkeypatch, _entry_point) -> None:
+    monkeypatch.setattr(
+        importlib.metadata,
+        "entry_points",
+        lambda group: [
+            _FakeEntryPoint(_ThirdPartyCheck),
+            _FakeEntryPoint(_ThirdPartyCheck),
+        ],
+    )
+    with pytest.raises(DuplicateCheckError, match="'third_party' is already"):
+        load_entry_point_checks()
+    assert "third_party" not in {check.name for check in registry.checks}
+
+
+def test_registration_errors_share_a_base_class() -> None:
+    """The plugin reports them all as usage errors."""
+    assert issubclass(DuplicateCheckError, CheckRegistrationError)
+    assert issubclass(InvalidEntryPointError, CheckRegistrationError)
+
+
+def test_invalid_entry_point_raises_a_registration_error(
+    monkeypatch, _entry_point
+) -> None:
+    _fake_entry_points(monkeypatch, object())
+    with pytest.raises(InvalidEntryPointError, match="third_party"):
+        load_entry_point_checks()
+
+
 def test_register_rejects_a_duplicate_name() -> None:
     local_registry = CheckRegistry()
     local_registry.register(_ThirdPartyCheck())
     with pytest.raises(ValueError, match="'third_party' is already registered"):
         local_registry.register(_ThirdPartyCheck())
     assert len(local_registry.checks) == 1
+
+
+def test_register_all_adds_every_check_in_order() -> None:
+    class Other(BaseCheck):
+        name = "other"
+
+    local_registry = CheckRegistry()
+    local_registry.register_all([_ThirdPartyCheck(), Other()])
+    assert [check.name for check in local_registry.checks] == ["third_party", "other"]
+
+
+def test_register_all_adds_nothing_when_a_name_is_taken() -> None:
+    class Other(BaseCheck):
+        name = "other"
+
+    local_registry = CheckRegistry()
+    local_registry.register(_ThirdPartyCheck())
+    with pytest.raises(DuplicateCheckError, match="'third_party' is already"):
+        local_registry.register_all([Other(), _ThirdPartyCheck()])
+    assert [check.name for check in local_registry.checks] == ["third_party"]
 
 
 def test_entry_point_check_does_not_need_a_severity(monkeypatch, _entry_point) -> None:

@@ -181,7 +181,8 @@ Registered checks run like the built-in ones: they get their own pytest item,
 their name works with `--autocheck-only`/`--autocheck-skip` and the `CHECKS`/
 `SKIP` settings, and their `ERROR` findings fail the run. Check names must be
 unique: a check reusing the name of a built-in or of another third-party check
-is rejected.
+is rejected. A rejected name, or an entry point that doesn't provide a check,
+stops the run with a usage error and registers none of the third-party checks.
 
 A check that never touches the database can declare `requires_db = False`:
 its pytest item then skips the database fixture, and running only such checks

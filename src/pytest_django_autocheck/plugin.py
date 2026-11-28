@@ -25,6 +25,7 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 
 from pytest_django_autocheck.output.text import format_text
+from pytest_django_autocheck.registry import CheckRegistrationError
 from pytest_django_autocheck.runner import UnknownCheckError, get_checks
 
 if TYPE_CHECKING:
@@ -159,9 +160,10 @@ def pytest_collection_modifyitems(
     skip = config.option.autocheck_skip or None
     try:
         checks = get_checks(only, skip)
-    except (UnknownCheckError, ImproperlyConfigured) as error:
-        # A mistyped check name or missing Django settings are usage errors:
-        # report the message alone instead of an internal error traceback.
+    except (UnknownCheckError, CheckRegistrationError, ImproperlyConfigured) as error:
+        # A mistyped check name, a third-party check that cannot be registered
+        # or missing Django settings are usage errors: report the message
+        # alone instead of an internal error traceback.
         raise pytest.UsageError(str(error)) from error
     _warn_when_no_project_app_is_detected()
     items.extend(_build_item(session, check) for check in checks)

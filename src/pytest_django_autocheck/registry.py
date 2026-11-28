@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
     from importlib.metadata import EntryPoint
 
     from django.apps.config import AppConfig
@@ -68,6 +68,18 @@ class BaseCheck:
         raise NotImplementedError
 
 
+class CheckRegistrationError(Exception):
+    """Raised when a check cannot be registered."""
+
+
+class DuplicateCheckError(CheckRegistrationError, ValueError):
+    """Raised when a check is registered under a name that is already taken."""
+
+
+class InvalidEntryPointError(CheckRegistrationError, TypeError):
+    """Raised when a check entry point does not provide a check."""
+
+
 class CheckRegistry:
     """Ordered collection of checks.
 
@@ -81,15 +93,27 @@ class CheckRegistry:
         self._checks: list[Check] = []
 
     def register(self, check: Check) -> Check:
-        """Add ``check``, refusing a name that is already taken.
+        """Add ``check``, refusing a name that is already taken."""
+        self.register_all([check])
+        return check
+
+    def register_all(self, checks: Iterable[Check]) -> None:
+        """Add every check, or none of them when a name is already taken.
 
         Names select checks (``--autocheck-only``) and identify their pytest
-        items, so two checks sharing one would be indistinguishable.
+        items, so two checks sharing one would be indistinguishable. All the
+        names are validated before anything is added, so a rejected batch
+        leaves the registry untouched.
         """
-        if any(registered.name == check.name for registered in self._checks):
-            raise ValueError(f"a check named '{check.name}' is already registered.")
-        self._checks.append(check)
-        return check
+        checks = list(checks)
+        taken_names = {registered.name for registered in self._checks}
+        for check in checks:
+            if check.name in taken_names:
+                raise DuplicateCheckError(
+                    f"a check named '{check.name}' is already registered."
+                )
+            taken_names.add(check.name)
+        self._checks.extend(checks)
 
     @property
     def checks(self) -> list[Check]:
@@ -116,21 +140,22 @@ def load_entry_point_checks() -> None:
     arguments) or a ready check instance satisfying :class:`Check`. A broken
     entry point raises instead of being skipped: silently ignoring it would
     green-light a project that believes its custom check is running. Every
-    entry point is loaded before any check is registered, and the group only
-    counts as loaded once all of them are, so a failure is raised again on
-    the next call instead of leaving the rest silently unregistered.
+    entry point is loaded, then all the checks are registered together or not
+    at all, and the group only counts as loaded once they are: a failure
+    (broken entry point, name already taken) leaves nothing registered and is
+    raised again, identical, on the next call.
     """
     global _entry_points_loaded
     if _entry_points_loaded:
         return
     from importlib.metadata import entry_points
 
-    checks = [
-        _load_entry_point_check(entry_point)
-        for entry_point in entry_points(group=ENTRY_POINT_GROUP)
-    ]
-    for check in checks:
-        registry.register(check)
+    registry.register_all(
+        [
+            _load_entry_point_check(entry_point)
+            for entry_point in entry_points(group=ENTRY_POINT_GROUP)
+        ]
+    )
     _entry_points_loaded = True
 
 
@@ -138,7 +163,7 @@ def _load_entry_point_check(entry_point: EntryPoint) -> Check:
     loaded = entry_point.load()
     check = loaded() if isinstance(loaded, type) else loaded
     if not isinstance(check, Check):
-        raise TypeError(
+        raise InvalidEntryPointError(
             f"entry point '{entry_point.name}' in group "
             f"'{ENTRY_POINT_GROUP}' must provide a check with 'name' and "
             "'run(app_configs)'."
