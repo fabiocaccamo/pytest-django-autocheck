@@ -42,7 +42,7 @@ catches the basics in CI before they reach production:
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.11+
 - Django 5.0+
 
 ## Installation
@@ -80,7 +80,8 @@ pytest --autocheck --autocheck-skip=templates --autocheck-skip=serializers
 ```
 
 Both flags can be combined; `--autocheck-skip` is applied after
-`--autocheck-only`, so a check named in both ends up skipped.
+`--autocheck-only`, so a check named in both ends up skipped. Either flag
+implies `--autocheck`, so `pytest --autocheck-only=admin` is enough.
 
 Valid check names for both flags: `admin`, `forms`, `imports`,
 `management_commands`, `migrations`, `models`, `serializers`, `system_checks`,
@@ -90,7 +91,7 @@ Valid check names for both flags: `admin`, `forms`, `imports`,
 
 | Check | Description |
 |-------|-------------|
-| `admin` | Every admin registered for a *project* model validates its configuration and renders its changelist and changeform without 500/404. Any redirect is reported as `WARNING`: the client is logged in as a superuser, so a redirect (SSL/www rewrite or a bounce to the login page) means the view was never exercised. Admins for third-party models and for models defined inside a `tests` package are skipped. |
+| `admin` | Every admin registered for a *project* model validates its configuration and renders its changelist and changeform without 500/404. Every admin site mounted in the URLconf is inspected (the default one, a custom-named one, or several side by side); a project without `django.contrib.admin`, or with no site mounted, has nothing to inspect. Any redirect is reported as `WARNING`: the client is logged in as a superuser, so a redirect (SSL/www rewrite or a bounce to the login page) means the view was never exercised. Admins for third-party models and for models defined inside a `tests` package are skipped. |
 | `forms` | Every `ModelForm` defined in a project app's `forms` module instantiates without raising. |
 | `imports` | Every module of every project app imports without `ImportError` or circular import (third-party pip apps are skipped). |
 | `management_commands` | Every management command defined by a project app loads its class and builds its argument parser without raising. |
@@ -100,13 +101,19 @@ Valid check names for both flags: `admin`, `forms`, `imports`,
 | `system_checks` | Runs Django's own system check framework (`django.core.checks`) and reports every error, warning and info message it raises. |
 | `templates` | Every template under the project's own template directories compiles without a `TemplateSyntaxError`. Only the Django template backend is inspected: Jinja2 templates are not compiled. |
 | `urls` | Every URL pattern loads its included URLconf, resolves its callback, and reverses without raising (other than `NoReverseMatch`). |
-| `views` | Every named URL that reverses without arguments and whose view is owned by a *project* app is requested with `GET` by an unauthenticated client; a raised exception or an HTTP 5xx response is reported. Anything below 500 (redirects, 403, 404) is a legitimate answer for an anonymous client and is ignored. Views shipped by third-party packages are skipped (ownership is resolved from the view callback's module, for both function-based and class-based views), and the `admin` namespace is skipped because the `admin` check already exercises it with a superuser. Known caveat: a `TemplateView.as_view(template_name=...)` declared directly in `urls.py` is skipped, because its `view_class` is Django's own. |
+| `views` | Every named URL that reverses without arguments and whose view is owned by a *project* app is requested with `GET` by an unauthenticated client; a raised exception or an HTTP 5xx response is reported. Anything below 500 (redirects, 403, 404) is a legitimate answer for an anonymous client and is ignored. Views shipped by third-party packages are skipped (ownership is resolved from the view callback's module, for both function-based and class-based views), and admin sites (whatever their name) are skipped because the `admin` check already exercises them with a superuser. Known caveat: a `TemplateView.as_view(template_name=...)` declared directly in `urls.py` is skipped, because its `view_class` is Django's own. |
 
 Project-vs-third-party detection is filesystem based: an app is considered
 third-party when it lives under `site-packages`, the standard library or the
 environment prefix. A dependency installed in editable mode (`pip install -e`)
 lives outside those locations and is therefore inspected as project code; use
 the `SKIP`/`CHECKS` settings (or `MODELS_EXCLUDE`) if its findings are noise.
+When no project app is detected at all (e.g. the project itself is installed
+in non-editable mode), a warning says so: the checks scoped to project apps
+would otherwise pass without inspecting anything. The run still passes, on
+purpose: a project made only of third-party apps is legitimate, so the warning
+is the only signal. In CI, run the checks against the source tree (or an
+editable install), not against a copy installed under `site-packages`.
 
 ### Settings
 
@@ -118,7 +125,7 @@ you need.
 |---------|---------|--------|
 | `PYTEST_DJANGO_AUTOCHECK_CHECKS` | `None` | List of check names to run, e.g. `["imports", "migrations"]`. When unset, every registered check runs. `--autocheck-only`, when given, takes precedence. |
 | `PYTEST_DJANGO_AUTOCHECK_SKIP` | `None` | List of check names to exclude, e.g. `["templates", "serializers"]`. Applied after `CHECKS`/`--autocheck-only`. `--autocheck-skip`, when given, takes precedence. |
-| `PYTEST_DJANGO_AUTOCHECK_MIGRATIONS_PROBE_TIMEOUT` | `300` | Max seconds the dynamic migration probe subprocess may run before it's aborted; on timeout the dynamic step is skipped with a `WARNING` and the run doesn't fail. The probe self-aborts at this deadline and destroys its throwaway database. |
+| `PYTEST_DJANGO_AUTOCHECK_MIGRATIONS_PROBE_TIMEOUT` | `300` | Max seconds (a positive number, fractions allowed) the dynamic migration probe subprocess may run before it's aborted; on timeout the dynamic step is skipped with a `WARNING` and the run doesn't fail. The probe self-aborts at this deadline and destroys its throwaway database. On platforms without `SIGALRM` (e.g. Windows) it can't abort itself: it is killed 30 seconds later and may leave its throwaway database behind, which the `WARNING` says. |
 | `PYTEST_DJANGO_AUTOCHECK_MODELS_EXCLUDE` | `[]` | List of `"app_label.ModelName"` labels (case-insensitive) excluded from instance building: the `models` check skips them entirely and the `admin` check skips their change view (attribute validation, changelist and add views still run). Escape hatch for models whose domain constraints can never be satisfied by generated data (e.g. a `clean()` that requires specific related rows, or a CHECK constraint between correlated fields). Every exclusion is reported as `INFO`, so it never disappears silently. |
 | `PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES` | `{}` | Dict mapping `"app_label.ModelName"` labels (case-insensitive) to the dotted path of a zero-argument callable returning a *saved* instance, e.g. `{"billing.Plan": "billing.testing.make_plan"}`. The callable replaces the generic generator for that model in the `models` and `admin` checks. A model listed here wins over `MODELS_EXCLUDE`: providing a factory means the model can be checked after all, so prefer this over excluding it. |
 | `PYTEST_DJANGO_AUTOCHECK_DEPLOY` | `False` | When `True`, `system_checks` also runs Django's deployment checks (`DEBUG`, `SECRET_KEY`, SSL/HSTS, secure cookies). Off by default since those fail on dev/test settings; enable for a pre-production audit. |
@@ -126,7 +133,18 @@ you need.
 The dynamic migration verification runs in a short-lived subprocess, isolated
 from the suite's own test database. If that subprocess can't set up its
 environment, the dynamic step is skipped with a warning rather than failing
-the run.
+the run. It is skipped the same way when the throwaway database can't be
+isolated:
+
+- the project configures more than one database: only `default` can be
+  isolated, and a data migration routed to another alias would otherwise reach
+  its real database;
+- the database is Oracle, which isolates tests by user and tablespace instead
+  of by database name.
+
+The throwaway database (named after the project's one, with an
+`_autocheck_<pid>` suffix) is destroyed whatever the outcome. If destroying it
+fails, a `WARNING` names the database left behind.
 
 ### Instance generation
 
@@ -135,7 +153,10 @@ generator prefers the project's own `factory_boy` factories when present
 (looked up in `<app>.factories` or `<app>.tests.factories`): they already
 encode domain rules, which avoids false positives. Falls back to
 [model_bakery](https://model-bakery.readthedocs.io/) when no factory is found.
-`factory_boy` is optional; discovery is a no-op if it's not installed.
+`factory_boy` is optional; discovery is a no-op if it's not installed. A
+project factories module that exists but fails to import is reported once, as
+an `ERROR` on the module, and no instance is built: generated data never
+silently replaces factories that broke.
 
 When neither a factory nor generated data can satisfy a model's domain
 constraints, point `PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES` at your own
@@ -152,7 +173,7 @@ if it's not installed.
 Third-party packages can ship their own checks through the
 `pytest_django_autocheck.checks` entry-point group. Each entry point must
 resolve to a check class (instantiated with no arguments) or a check instance
-exposing `name`, `severity` and `run(app_configs) -> list[Finding]`:
+exposing `name` and `run(app_configs) -> list[Finding]`:
 
 ```toml
 [project.entry-points."pytest_django_autocheck.checks"]
@@ -161,7 +182,10 @@ mycheck = "mypackage.checks:MyCheck"
 
 Registered checks run like the built-in ones: they get their own pytest item,
 their name works with `--autocheck-only`/`--autocheck-skip` and the `CHECKS`/
-`SKIP` settings, and their `ERROR` findings fail the run.
+`SKIP` settings, and their `ERROR` findings fail the run. Check names must be
+unique: a check reusing the name of a built-in or of another third-party check
+is rejected. A rejected name, or an entry point that doesn't provide a check,
+stops the run with a usage error and registers none of the third-party checks.
 
 A check that never touches the database can declare `requires_db = False`:
 its pytest item then skips the database fixture, and running only such checks
@@ -186,11 +210,17 @@ python -m pip install -e ".[test]"
 # install pre-commit to run formatters and linters
 pre-commit install --install-hooks
 
-# run tests using tox
+# run tests using tox (every environment needs its interpreter installed,
+# from Python 3.11 to 3.15; use e.g. `tox -e py313-django52` to run just one)
 tox
 
 # or run tests using pytest
 coverage run -m pytest && coverage report -m
+
+# run tests against postgres instead of sqlite (defaults shown)
+DATABASE_ENGINE=postgres POSTGRES_DB=postgres POSTGRES_USER=postgres \
+POSTGRES_PASSWORD=postgres POSTGRES_HOST=localhost POSTGRES_PORT=5432 \
+coverage run -m pytest
 ```
 
 ## License

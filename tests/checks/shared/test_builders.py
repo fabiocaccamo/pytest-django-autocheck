@@ -60,7 +60,7 @@ def test_make_instance_uses_project_factory() -> None:
 @pytest.mark.django_db
 @override_settings(
     PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES={
-        "ExampleApp.Author": "tests.test_builders.make_saved_author",
+        "ExampleApp.Author": "tests.checks.shared.test_builders.make_saved_author",
     }
 )
 def test_make_instance_prefers_configured_factory() -> None:
@@ -72,7 +72,7 @@ def test_make_instance_prefers_configured_factory() -> None:
 
 @override_settings(
     PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES={
-        "exampleapp.Author": "tests.test_builders.make_unsaved_author",
+        "exampleapp.Author": "tests.checks.shared.test_builders.make_unsaved_author",
     }
 )
 def test_configured_factory_returning_unsaved_instance_raises() -> None:
@@ -82,12 +82,24 @@ def test_configured_factory_returning_unsaved_instance_raises() -> None:
 
 @override_settings(
     PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES={
-        "exampleapp.Author": "tests.test_builders.make_wrong_type",
+        "exampleapp.Author": "tests.checks.shared.test_builders.make_wrong_type",
     }
 )
 def test_configured_factory_returning_wrong_type_raises() -> None:
     with pytest.raises(ValueError, match="must return a saved Author instance"):
         builders.make_instance(Author)
+
+
+@pytest.mark.django_db
+def test_make_instance_does_not_walk_the_installed_models(monkeypatch) -> None:
+    """Label validation is the checks' job, once per run, not once per instance."""
+    from pytest_django_autocheck.checks.shared import scope
+
+    def unexpected(labels, setting_name):
+        raise AssertionError("labels must not be validated per instance")
+
+    monkeypatch.setattr(scope, "_validate_model_labels", unexpected)
+    assert builders.make_instance(Author).pk is not None
 
 
 @pytest.mark.django_db
@@ -109,5 +121,48 @@ def test_factory_base_returns_none_without_factory_boy(monkeypatch) -> None:
     assert builders._factory_base() is None
 
 
-def test_import_optional_returns_none_for_missing_module() -> None:
-    assert builders._import_optional("nope.does.not.exist") is None
+def test_discovery_scans_project_apps_only(monkeypatch) -> None:
+    imported: list[str] = []
+
+    def record(name):
+        imported.append(name)
+        return None
+
+    monkeypatch.setattr(builders, "import_optional_module", record)
+    builders._discover_factories()
+    assert imported == [
+        "tests.exampleapp.factories",
+        "tests.exampleapp.tests.factories",
+    ]
+
+
+def test_broken_factories_module_raises_instead_of_falling_back(
+    broken_factories_module,
+) -> None:
+    """Random data must never silently replace a factories module that broke."""
+    with pytest.raises(ImportError, match="NoSuchFactoryBase"):
+        builders.make_instance(Author)
+
+
+def test_broken_factories_module_is_reported_once_on_the_module(
+    broken_factories_module,
+) -> None:
+    findings = builders.broken_factories_module_findings("models")
+    assert len(findings) == 1
+    assert findings[0].check_name == "models"
+    assert findings[0].severity == "ERROR"
+    assert findings[0].target == broken_factories_module
+    assert "could not import the module: ImportError" in findings[0].message
+    assert "NoSuchFactoryBase" in findings[0].message
+
+
+def test_importable_factories_modules_have_no_findings() -> None:
+    assert builders.broken_factories_module_findings("models") == []
+
+
+def test_broken_factories_module_is_ignored_without_factory_boy(
+    broken_factories_module, monkeypatch
+) -> None:
+    """Without ``factory_boy`` the factories modules are never imported."""
+    monkeypatch.setitem(sys.modules, "factory.django", None)
+    assert builders.broken_factories_module_findings("models") == []

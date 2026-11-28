@@ -4,11 +4,15 @@ import os
 import subprocess
 from unittest.mock import patch
 
+import pytest
 from django.apps import apps
+from django.core.exceptions import ImproperlyConfigured
 from django.db.migrations import RunPython, RunSQL
 from django.db.migrations.autodetector import MigrationAutodetector
 from django.db.migrations.loader import MigrationLoader
 
+from pytest_django_autocheck.checks import migrations as migrations_module
+from pytest_django_autocheck.checks import probe
 from pytest_django_autocheck.checks.migrations import MigrationsCheck
 from pytest_django_autocheck.checks.shared.scope import inspected_labels
 
@@ -16,7 +20,6 @@ from pytest_django_autocheck.checks.shared.scope import inspected_labels
 def test_check_metadata() -> None:
     check = MigrationsCheck()
     assert check.name == "migrations"
-    assert check.severity == "ERROR"
 
 
 def test_clean_app_has_no_findings() -> None:
@@ -30,7 +33,7 @@ def test_run_on_whole_project_has_no_errors() -> None:
     check = MigrationsCheck()
     with patch.object(check, "_inspect_database", return_value=[]):
         findings = check.run(None)
-    assert [f for f in findings if f.severity == "ERROR"] == []
+    assert [finding for finding in findings if finding.severity == "ERROR"] == []
 
 
 def test_inspect_runpython_irreversible() -> None:
@@ -70,7 +73,7 @@ def test_inspect_distinguishes_multiple_noop_operations() -> None:
         RunPython(lambda apps, schema: None, RunPython.noop),
     ]
     findings = check._inspect(ops, "app.0001")
-    messages = [f.message for f in findings]
+    messages = [finding.message for finding in findings]
     assert len(messages) == len(set(messages)) == 3
     assert "at index 0" in messages[0]
     assert "RunSQL operation at index 1" in messages[1]
@@ -226,14 +229,108 @@ def test_dynamic_check_warns_when_probe_cannot_launch() -> None:
 
 def test_dynamic_check_warns_when_probe_times_out() -> None:
     check = MigrationsCheck()
-    timeout = subprocess.TimeoutExpired(cmd=["probe"], timeout=300)
+    # The parent waits a little longer than the configured limit (300s by
+    # default) so the probe can abort itself first.
+    timeout = subprocess.TimeoutExpired(cmd=["probe"], timeout=330)
     with patch("subprocess.run", side_effect=timeout):
         findings = check._inspect_database()
     assert len(findings) == 1
     assert findings[0].severity == "WARNING"
     assert findings[0].target == "database"
     assert "timed out" in findings[0].message
+    # The message reports the limit the user configured, not the padded one.
+    assert "(300s)" in findings[0].message
     assert findings[0].exception is timeout
+    # A killed probe cannot clean up after itself: say what may be left.
+    assert "'_autocheck_<pid>' suffix" in findings[0].message
+    assert "left behind" in findings[0].message
+
+
+def test_dynamic_check_warns_when_probe_aborts_itself_at_its_deadline() -> None:
+    """The usual timeout path must be as actionable as the killed one."""
+    check = MigrationsCheck()
+    with patch("subprocess.run", return_value=_completed(probe.EXIT_TIMEOUT)):
+        findings = check._inspect_database()
+    assert len(findings) == 1
+    assert findings[0].severity == "WARNING"
+    assert findings[0].target == "database"
+    assert findings[0].message == (
+        "the migration probe timed out, skipping (300s); set "
+        "PYTEST_DJANGO_AUTOCHECK_MIGRATIONS_PROBE_TIMEOUT to raise the limit."
+    )
+
+
+def test_dynamic_check_reports_a_teardown_failure_after_a_timeout() -> None:
+    check = MigrationsCheck()
+    stderr = "could not destroy the throwaway database 'db_autocheck_1' (late)"
+    with patch(
+        "subprocess.run", return_value=_completed(probe.EXIT_TIMEOUT, stderr=stderr)
+    ):
+        findings = check._inspect_database()
+    assert len(findings) == 1
+    assert "timed out" in findings[0].message
+    assert stderr in findings[0].message
+
+
+def test_dynamic_check_warns_when_the_throwaway_database_is_left_behind() -> None:
+    """A verified cycle must not hide a database the probe could not destroy."""
+    check = MigrationsCheck()
+    stderr = "could not destroy the throwaway database 'db_autocheck_1' (late)"
+    with patch(
+        "subprocess.run",
+        return_value=_completed(probe.EXIT_TEARDOWN_ERROR, stderr=stderr),
+    ):
+        findings = check._inspect_database()
+    assert len(findings) == 1
+    assert findings[0].severity == "WARNING"
+    assert findings[0].target == "database"
+    assert "left its throwaway database behind" in findings[0].message
+    assert stderr in findings[0].message
+
+
+def test_dynamic_check_is_skipped_without_a_probe_on_several_databases(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(migrations_module, "connections", ["default", "replica"])
+    check = MigrationsCheck()
+    with patch("subprocess.run") as run:
+        findings = check._inspect_database()
+    run.assert_not_called()
+    assert len(findings) == 1
+    assert findings[0].severity == "WARNING"
+    assert findings[0].target == "database"
+    assert "could not verify migrations dynamically, skipping" in findings[0].message
+    assert "several databases (default, replica)" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    "value", [None, "300", True, 0, -1, float("inf"), float("nan")]
+)
+def test_invalid_probe_timeout_setting_fails_loudly(settings, value) -> None:
+    settings.PYTEST_DJANGO_AUTOCHECK_MIGRATIONS_PROBE_TIMEOUT = value
+    check = MigrationsCheck()
+    with (
+        patch("subprocess.run") as run,
+        pytest.raises(ImproperlyConfigured, match="MIGRATIONS_PROBE_TIMEOUT"),
+    ):
+        check._inspect_database()
+    run.assert_not_called()
+
+
+def test_fractional_probe_timeout_setting_is_valid(settings) -> None:
+    settings.PYTEST_DJANGO_AUTOCHECK_MIGRATIONS_PROBE_TIMEOUT = 0.5
+    assert MigrationsCheck._probe_timeout() == 0.5
+
+
+def test_probe_timeout_reaches_the_probe_and_pads_the_parent_timeout() -> None:
+    check = MigrationsCheck()
+    with (
+        patch.object(MigrationsCheck, "_probe_timeout", return_value=0.5),
+        patch("subprocess.run", return_value=_completed(0)) as run,
+    ):
+        assert check._inspect_database() == []
+    assert run.call_args.kwargs["env"][probe.PROBE_DEADLINE_ENV] == "0.5"
+    assert run.call_args.kwargs["timeout"] == 30.5
 
 
 def test_dynamic_check_error_message_falls_back_to_stdout() -> None:
@@ -256,8 +353,6 @@ def test_dynamic_check_warns_without_settings_module() -> None:
 
 
 def test_subprocess_env_propagates_settings_and_path(monkeypatch) -> None:
-    from pytest_django_autocheck.checks import migrations as migrations_module
-
     monkeypatch.setattr(migrations_module.settings, "SETTINGS_MODULE", "proj.settings")
     monkeypatch.setattr(migrations_module.sys, "path", ["/proj", "", "/proj/src"])
     monkeypatch.setenv("PYTHONPATH", "/preexisting")
@@ -273,7 +368,5 @@ def test_subprocess_env_propagates_settings_and_path(monkeypatch) -> None:
 
 
 def test_subprocess_env_returns_none_without_settings_module(monkeypatch) -> None:
-    from pytest_django_autocheck.checks import migrations as migrations_module
-
     monkeypatch.setattr(migrations_module.settings, "SETTINGS_MODULE", None)
     assert MigrationsCheck._subprocess_env() is None

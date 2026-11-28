@@ -6,9 +6,10 @@ environment prefix, and is not this package itself (even when vendored). The
 detection is generic and makes no assumption about the project layout: it
 relies only on each ``AppConfig`` filesystem ``path``.
 
-Both the imports check (which modules to import eagerly) and the migrations
-probe (which apps to reverse on the throwaway database) rely on this logic, so
-it lives in a single place to stay consistent.
+Every check that tells project code from dependencies (apps, view modules,
+template directories) and the migrations probe (which apps to reverse on the
+throwaway database) rely on this logic, so it lives in a single place to stay
+consistent.
 """
 
 from __future__ import annotations
@@ -73,17 +74,30 @@ def excluded_model_labels() -> set[str]:
     return labels
 
 
-def model_factory_paths() -> dict[str, str]:
-    """Return lowercased label -> dotted path from ``MODELS_FACTORIES``."""
+def validated_model_factory_paths() -> dict[str, str]:
+    """Return lowercased label -> dotted path from ``MODELS_FACTORIES``.
+
+    The labels are validated against the installed models: checks call this
+    once per run, so a typo fails loudly before any instance is built.
+    """
+    paths = configured_model_factory_paths()
+    _validate_model_labels(set(paths), "PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES")
+    return paths
+
+
+def configured_model_factory_paths() -> dict[str, str]:
+    """Return ``MODELS_FACTORIES`` lowercased, without validating its labels.
+
+    Cheap enough to be read for every generated instance, unlike
+    :func:`validated_model_factory_paths`, which walks every installed model.
+    """
     value = get_setting("MODELS_FACTORIES")
     if not isinstance(value, dict):
         raise ImproperlyConfigured(
             "PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES must be a dict mapping "
             f"'app_label.ModelName' labels to dotted paths, got {value!r}."
         )
-    paths = {label.lower(): path for label, path in value.items()}
-    _validate_model_labels(set(paths), "PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES")
-    return paths
+    return {label.lower(): path for label, path in value.items()}
 
 
 def _validate_model_labels(labels: set[str], setting_name: str) -> None:
@@ -117,15 +131,23 @@ def is_test_support_model(model: type[Model]) -> bool:
     return _TESTS_MODULE_RE.search(module) is not None
 
 
-def is_project_app(app_config: AppConfig) -> bool:
-    """Return ``True`` when the app belongs to the project under inspection."""
-    path = app_config.path
-    if not path:
-        return False
+def is_project_path(path: str) -> bool:
+    """Return ``True`` when ``path`` belongs to the project under inspection.
+
+    A path is external when it lives in this package (even when vendored) or
+    under the interpreter's ``site-packages``, standard library or
+    environment prefix.
+    """
     real_path = os.path.realpath(path)
     if is_within(real_path, own_package_dir()):
         return False
     return not any(is_within(real_path, prefix) for prefix in external_prefixes())
+
+
+def is_project_app(app_config: AppConfig) -> bool:
+    """Return ``True`` when the app belongs to the project under inspection."""
+    path = app_config.path
+    return bool(path) and is_project_path(path)
 
 
 def project_app_configs() -> Iterator[AppConfig]:

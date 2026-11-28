@@ -8,16 +8,19 @@ instantiates each one, surfacing those errors at test time.
 
 Forms without a concrete ``Meta.model`` (abstract base forms) are skipped, as
 are forms merely imported into the module: only the model forms actually
-defined by a project app are inspected.
+defined by a project app are inspected. An app without a ``forms`` module is
+skipped, while a ``forms`` module that exists but fails to import is reported.
 """
 
 from __future__ import annotations
 
-import importlib
 from typing import TYPE_CHECKING
 
 from django.forms import ModelForm
 
+from pytest_django_autocheck.checks.shared.modules import (
+    import_optional_module_or_report,
+)
 from pytest_django_autocheck.checks.shared.scope import project_apps
 from pytest_django_autocheck.registry import BaseCheck, Finding
 
@@ -30,11 +33,18 @@ if TYPE_CHECKING:
 
 class FormsCheck(BaseCheck):
     name = "forms"
-    severity = "ERROR"
 
     def run(self, app_configs: Sequence[AppConfig] | None) -> list[Finding]:
         findings: list[Finding] = []
-        for form_class in self._iter_forms(app_configs):
+        for app_config in project_apps(app_configs):
+            findings.extend(self._check_module(f"{app_config.name}.forms"))
+        return findings
+
+    def _check_module(self, module_name: str) -> list[Finding]:
+        module, findings = import_optional_module_or_report(self.name, module_name)
+        if module is None:
+            return findings
+        for form_class in self._collect_forms(module):
             findings.extend(self._check_form(form_class))
         return findings
 
@@ -42,46 +52,30 @@ class FormsCheck(BaseCheck):
         target = f"{form_class.__module__}.{form_class.__qualname__}"
         try:
             form_class()
-        except Exception as exc:  # noqa: BLE001 - reported as a finding
+        except Exception as error:  # noqa: BLE001 - reported as a finding
             return [
                 Finding(
                     self.name,
                     "ERROR",
                     target,
-                    f"could not instantiate the form: {exc}",
-                    exc,
+                    f"could not instantiate the form: {error}",
+                    error,
                 )
             ]
         return []
 
-    def _iter_forms(
-        self, app_configs: Sequence[AppConfig] | None
-    ) -> Iterator[type[ModelForm]]:
-        for app_config in project_apps(app_configs):
-            module = self._import_forms(app_config.name)
-            if module is None:
-                continue
-            yield from self._collect_forms(module)
-
-    @staticmethod
-    def _import_forms(app_name: str) -> ModuleType | None:
-        try:
-            return importlib.import_module(f"{app_name}.forms")
-        except ImportError:
-            return None
-
     @staticmethod
     def _collect_forms(module: ModuleType) -> Iterator[type[ModelForm]]:
-        for obj in vars(module).values():
+        for member in vars(module).values():
             if not (
-                isinstance(obj, type)
-                and issubclass(obj, ModelForm)
-                and obj is not ModelForm
+                isinstance(member, type)
+                and issubclass(member, ModelForm)
+                and member is not ModelForm
             ):
                 continue
-            if obj.__module__ != module.__name__:
+            if member.__module__ != module.__name__:
                 continue
-            meta = getattr(obj, "_meta", None)
+            meta = getattr(member, "_meta", None)
             if meta is None or getattr(meta, "model", None) is None:
                 continue
-            yield obj
+            yield member

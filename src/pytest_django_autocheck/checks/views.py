@@ -15,9 +15,9 @@ view never fails the project's build. Class-based views are resolved through
 ``view_class`` and decorated views are unwrapped first; when the module cannot
 be determined the view is conservatively checked.
 
-The ``admin`` namespace is skipped: the admin check already exercises those
-views with a logged-in superuser, which is the only meaningful way to request
-them. Reverse failures and broken callbacks are also ignored here because the
+Admin sites are skipped, whatever their name: the admin check already
+exercises those views with a logged-in superuser, which is the only meaningful
+way to request them. Reverse failures and broken callbacks are also ignored here because the
 urls check owns them.
 
 Like the urls check, this one starts from ``get_resolver()`` (the active
@@ -34,7 +34,6 @@ reported as a WARNING because it means the view was never exercised.
 from __future__ import annotations
 
 import inspect
-import os
 from typing import TYPE_CHECKING
 
 from django.db import transaction
@@ -43,10 +42,10 @@ from django.urls import get_resolver, reverse
 from django.urls.resolvers import URLResolver
 
 from pytest_django_autocheck.checks.shared.http import same_path_redirect
-from pytest_django_autocheck.checks.shared.scope import (
-    external_prefixes,
-    is_within,
-    own_package_dir,
+from pytest_django_autocheck.checks.shared.scope import is_project_path
+from pytest_django_autocheck.checks.shared.urls import (
+    is_admin_resolver,
+    nested_namespace_prefix,
 )
 from pytest_django_autocheck.registry import BaseCheck, Finding
 
@@ -56,12 +55,9 @@ if TYPE_CHECKING:
     from django.apps.config import AppConfig
     from django.urls.resolvers import URLPattern
 
-_ADMIN_NAMESPACE = "admin"
-
 
 class ViewsCheck(BaseCheck):
     name = "views"
-    severity = "ERROR"
 
     def run(self, app_configs: Sequence[AppConfig] | None) -> list[Finding]:
         client = Client()
@@ -80,13 +76,11 @@ class ViewsCheck(BaseCheck):
             return
         for pattern in patterns:
             if isinstance(pattern, URLResolver):
-                namespace = pattern.namespace
-                if namespace == _ADMIN_NAMESPACE:
+                if is_admin_resolver(pattern):
                     continue
-                child_prefix = (
-                    f"{namespace_prefix}{namespace}:" if namespace else namespace_prefix
+                yield from self._iter_names(
+                    pattern, nested_namespace_prefix(namespace_prefix, pattern)
                 )
-                yield from self._iter_names(pattern, child_prefix)
             elif pattern.name and self._is_project_view(pattern):
                 yield f"{namespace_prefix}{pattern.name}"
 
@@ -109,10 +103,7 @@ class ViewsCheck(BaseCheck):
         filename = getattr(module, "__file__", None)
         if filename is None:
             return True
-        real = os.path.realpath(filename)
-        if is_within(real, own_package_dir()):
-            return False
-        return not any(is_within(real, prefix) for prefix in external_prefixes())
+        return is_project_path(filename)
 
     def _check_view(self, client: Client, name: str, seen: set[str]) -> list[Finding]:
         try:
@@ -129,14 +120,14 @@ class ViewsCheck(BaseCheck):
             # aborts the whole transaction on a failed query).
             with transaction.atomic():
                 response = client.get(url, secure=True)
-        except Exception as exc:  # noqa: BLE001 - reported as a finding
+        except Exception as error:  # noqa: BLE001 - reported as a finding
             return [
                 Finding(
                     self.name,
                     "ERROR",
                     name,
-                    f"GET {url} raised {type(exc).__name__}: {exc}",
-                    exc,
+                    f"GET {url} raised {type(error).__name__}: {error}",
+                    error,
                 )
             ]
 

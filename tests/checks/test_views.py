@@ -1,5 +1,7 @@
 """Tests for the views check."""
 
+import types
+
 import pytest
 from django.urls import NoReverseMatch, get_resolver
 
@@ -30,7 +32,6 @@ class _FakeClient:
 def test_check_metadata() -> None:
     check = ViewsCheck()
     assert check.name == "views"
-    assert check.severity == "ERROR"
 
 
 def test_clean_project_has_no_findings() -> None:
@@ -51,6 +52,27 @@ def test_iter_names_skips_the_admin_namespace() -> None:
     assert not any(name.startswith("admin:") for name in names)
 
 
+def test_iter_names_skips_an_admin_site_with_a_custom_name(settings) -> None:
+    """A project view overriding an admin one must not be requested anonymously."""
+    from django.contrib.admin import AdminSite, ModelAdmin
+    from django.urls import path
+
+    from tests.exampleapp.models import Author
+
+    class ProjectAuthorAdmin(ModelAdmin):
+        def changelist_view(self, request, extra_context=None):  # pragma: no cover
+            return super().changelist_view(request, extra_context)
+
+    backoffice = AdminSite(name="backoffice")
+    backoffice.register(Author, ProjectAuthorAdmin)
+    urlconf = types.ModuleType("autocheck_backoffice_views_urls")
+    urlconf.urlpatterns = [path("backoffice/", backoffice.urls)]
+    settings.ROOT_URLCONF = urlconf
+
+    check = ViewsCheck()
+    assert list(check._iter_names(get_resolver())) == []
+
+
 def test_iter_names_prefixes_nested_namespaces() -> None:
     def project_view(request):  # pragma: no cover - never called
         return None
@@ -62,6 +84,7 @@ def test_iter_names_prefixes_nested_namespaces() -> None:
     class Child(views_module.URLResolver):
         def __init__(self) -> None:
             self.namespace = "shop"
+            self.app_name = "shop"
 
         @property
         def url_patterns(self):
@@ -284,5 +307,5 @@ def test_run_warns_on_prepend_www_redirects(settings) -> None:
     check = ViewsCheck()
     findings = check.run(None)
     assert findings
-    assert all(f.severity == "WARNING" for f in findings)
-    assert any("www.testserver" in f.message for f in findings)
+    assert all(finding.severity == "WARNING" for finding in findings)
+    assert any("www.testserver" in finding.message for finding in findings)

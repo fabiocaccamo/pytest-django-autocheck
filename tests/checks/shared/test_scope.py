@@ -33,29 +33,44 @@ def test_excluded_model_labels_rejects_unknown_labels() -> None:
         scope.excluded_model_labels()
 
 
-def test_model_factory_paths_defaults_to_empty_dict() -> None:
-    assert scope.model_factory_paths() == {}
+def test_validated_model_factory_paths_defaults_to_empty_dict() -> None:
+    assert scope.validated_model_factory_paths() == {}
 
 
 @override_settings(
     PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES={"ExampleApp.Author": "x.make_author"}
 )
-def test_model_factory_paths_lowercases_labels() -> None:
-    assert scope.model_factory_paths() == {"exampleapp.author": "x.make_author"}
+def test_validated_model_factory_paths_lowercases_labels() -> None:
+    assert scope.validated_model_factory_paths() == {
+        "exampleapp.author": "x.make_author"
+    }
 
 
 @override_settings(PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES=["exampleapp.Author"])
-def test_model_factory_paths_rejects_non_dicts() -> None:
+def test_validated_model_factory_paths_rejects_non_dicts() -> None:
     with pytest.raises(ImproperlyConfigured, match="must be a dict"):
-        scope.model_factory_paths()
+        scope.validated_model_factory_paths()
 
 
 @override_settings(
     PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES={"biling.Plan": "x.make_plan"}
 )
-def test_model_factory_paths_rejects_unknown_labels() -> None:
+def test_validated_model_factory_paths_rejects_unknown_labels() -> None:
     with pytest.raises(ImproperlyConfigured, match="biling.plan"):
-        scope.model_factory_paths()
+        scope.validated_model_factory_paths()
+
+
+@override_settings(
+    PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES={"Biling.Plan": "x.make_plan"}
+)
+def test_configured_model_factory_paths_does_not_validate_labels() -> None:
+    assert scope.configured_model_factory_paths() == {"biling.plan": "x.make_plan"}
+
+
+@override_settings(PYTEST_DJANGO_AUTOCHECK_MODELS_FACTORIES=["exampleapp.Author"])
+def test_configured_model_factory_paths_rejects_non_dicts() -> None:
+    with pytest.raises(ImproperlyConfigured, match="must be a dict"):
+        scope.configured_model_factory_paths()
 
 
 def _stub_model(module: str, app_name: str) -> type:
@@ -124,6 +139,20 @@ def test_is_project_app_false_for_vendored_subdir() -> None:
     assert scope.is_project_app(FakeConfig()) is False
 
 
+def test_is_project_path_true_for_project_file() -> None:
+    assert scope.is_project_path(__file__) is True
+
+
+def test_is_project_path_false_under_external_prefixes() -> None:
+    for prefix in scope.external_prefixes():
+        assert scope.is_project_path(os.path.join(prefix, "somepkg")) is False
+
+
+def test_is_project_path_false_for_own_package() -> None:
+    assert scope.is_project_path(scope.own_package_dir()) is False
+    assert scope.is_project_path(scope.__file__) is False
+
+
 def test_own_package_dir_points_at_package_root() -> None:
     expected = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.realpath(scope.__file__)))
@@ -149,7 +178,8 @@ def test_project_apps_filters_explicit_configs() -> None:
         apps.get_app_config("exampleapp"),
         apps.get_app_config("auth"),
     ]
-    assert [c.label for c in scope.project_apps(configs)] == ["exampleapp"]
+    labels = [config.label for config in scope.project_apps(configs)]
+    assert labels == ["exampleapp"]
 
 
 def test_inspected_labels_defaults_to_project_apps() -> None:

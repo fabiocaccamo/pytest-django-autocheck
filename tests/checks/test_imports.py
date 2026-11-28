@@ -2,6 +2,7 @@
 
 import importlib
 import os
+import sys
 
 import pytest
 from django.apps import apps
@@ -17,7 +18,6 @@ def _exampleapp():
 def test_check_metadata() -> None:
     check = ImportsCheck()
     assert check.name == "imports"
-    assert check.severity == "ERROR"
 
 
 def test_clean_app_has_no_findings() -> None:
@@ -28,7 +28,7 @@ def test_clean_app_has_no_findings() -> None:
 def test_run_on_whole_project_has_no_errors() -> None:
     check = ImportsCheck()
     findings = check.run(None)
-    assert [f for f in findings if f.severity == "ERROR"] == []
+    assert [finding for finding in findings if finding.severity == "ERROR"] == []
 
 
 def test_iter_modules_discovers_app_modules() -> None:
@@ -89,6 +89,67 @@ def test_hidden_and_node_modules_dirs_are_pruned_from_walk(tmp_path) -> None:
 
     discovered = set(ImportsCheck._iter_app_modules(FakeConfig()))
     assert discovered == {"myapp.service"}
+
+
+def test_nested_installed_app_is_pruned_from_the_outer_walk(
+    tmp_path, monkeypatch
+) -> None:
+    """A nested app is imported once, under its own dotted name.
+
+    Importing ``core.apps.shop.models`` on top of ``shop.models`` would
+    register a second ``core.Product`` model with no table.
+    """
+    outer_dir = tmp_path / "core"
+    nested_dir = outer_dir / "apps" / "shop"
+    nested_dir.mkdir(parents=True)
+    (outer_dir / "service.py").write_text("x = 1\n", encoding="utf-8")
+    (nested_dir / "models.py").write_text("x = 1\n", encoding="utf-8")
+
+    class OuterConfig:
+        name = "core"
+        path = str(outer_dir)
+
+    class NestedConfig:
+        name = "shop"
+        path = str(nested_dir)
+
+    outer, nested = OuterConfig(), NestedConfig()
+    monkeypatch.setattr(imports_module.apps, "get_app_configs", lambda: [outer, nested])
+
+    assert set(ImportsCheck._iter_app_modules(outer)) == {"core.service"}
+    assert set(ImportsCheck._iter_app_modules(nested)) == {"shop.models"}
+
+
+def test_packages_are_discovered_by_their_own_name() -> None:
+    discovered = set(ImportsCheck._iter_modules(_exampleapp()))
+    assert "tests.exampleapp" in discovered
+    assert "tests.exampleapp.management.commands" in discovered
+
+
+def test_broken_package_without_other_modules_is_reported(
+    tmp_path, monkeypatch
+) -> None:
+    """A package made of its ``__init__.py`` alone must still be imported."""
+    app_dir = tmp_path / "autocheck_initonly_app"
+    (app_dir / "helpers").mkdir(parents=True)
+    (app_dir / "__init__.py").write_text("", encoding="utf-8")
+    (app_dir / "helpers" / "__init__.py").write_text(
+        "import autocheck_module_that_does_not_exist\n", encoding="utf-8"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    class FakeConfig:
+        name = "autocheck_initonly_app"
+        path = str(app_dir)
+
+    try:
+        findings = ImportsCheck().run([FakeConfig()])
+    finally:
+        sys.modules.pop("autocheck_initonly_app", None)
+    assert [finding.target for finding in findings] == [
+        "autocheck_initonly_app.helpers"
+    ]
+    assert "autocheck_module_that_does_not_exist" in findings[0].message
 
 
 def test_module_prefix_root_uses_base_name() -> None:
@@ -155,7 +216,7 @@ def test_run_reports_failing_module(monkeypatch) -> None:
     monkeypatch.setattr(imports_module.importlib, "import_module", boom)
     findings = check.run(_exampleapp())
     assert findings
-    assert all(f.severity == "ERROR" for f in findings)
+    assert all(finding.severity == "ERROR" for finding in findings)
 
 
 @pytest.mark.parametrize(

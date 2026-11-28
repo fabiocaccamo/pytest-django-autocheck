@@ -1,6 +1,6 @@
 """Check: admin configuration and views are healthy.
 
-For every model of a *project* app registered on the admin site the check runs
+For every model of a *project* app registered on an admin site the check runs
 in two layers:
 
 1. attribute validation, isolated from any HTTP request: the per-request
@@ -14,9 +14,14 @@ in two layers:
    404/500 response or raised exception is reported.
 
 The check is generic: the superuser is built with the project's own user model
-through the shared generator, admin URLs are resolved by reverse(), and no
-assumption is made about the project under inspection. The admin site is
-injectable for testability and defaults to ``django.contrib.admin.site``.
+through the shared generator, admin URLs are resolved by reverse() in the
+site's own namespace, and no assumption is made about the project under
+inspection. Every admin site mounted in the URLconf is inspected: the default
+one, a custom-named one, several side by side, or one included under a parent
+namespace; a finding about a site other than the default one names it. A site
+that is not mounted is skipped (it cannot be reached), so a project without
+``django.contrib.admin`` has nothing to inspect. The admin site is injectable
+for testability.
 Admins registered for models defined inside a ``tests`` package (a top-level
 ``tests/`` or an app-level ``{app}/tests/``) are skipped: those are support
 models for the project's own test suite, not production models.
@@ -41,19 +46,22 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.test import Client, RequestFactory
-from django.urls import NoReverseMatch, reverse
+from django.urls import NoReverseMatch, get_resolver, reverse
 
-from pytest_django_autocheck.checks.shared.builders import make_instance
+from pytest_django_autocheck.checks.shared.builders import (
+    broken_factories_module_findings,
+    make_instance,
+)
 from pytest_django_autocheck.checks.shared.scope import (
     excluded_model_labels,
     inspected_labels,
     is_test_support_model,
-    model_factory_paths,
+    validated_model_factory_paths,
 )
+from pytest_django_autocheck.checks.shared.urls import mounted_admin_sites
 from pytest_django_autocheck.registry import BaseCheck, Finding
 
 if TYPE_CHECKING:
@@ -63,6 +71,9 @@ if TYPE_CHECKING:
     from django.contrib.admin import AdminSite, ModelAdmin
     from django.db.models import Model
     from django.http import HttpRequest
+
+# Prefix of the URL names of an admin site with the default name.
+_DEFAULT_NAMESPACE_PREFIX = "admin:"
 
 _REQUEST_GETTERS = (
     "get_list_display",
@@ -74,22 +85,49 @@ _REQUEST_GETTERS = (
 
 class AdminCheck(BaseCheck):
     name = "admin"
-    severity = "ERROR"
 
     def __init__(self, site: AdminSite | None = None) -> None:
         self._site = site
 
+    def _inspected_sites(self) -> list[tuple[str, AdminSite]]:
+        """Return the admin sites to inspect, each with its namespace prefix.
+
+        An injected site is inspected as is. Otherwise every admin site
+        mounted in the URLconf is: the default one, a custom-named one, or
+        several side by side. A site that is not mounted cannot be reached,
+        and one without registered models has nothing to inspect.
+        """
+        mounted = mounted_admin_sites(get_resolver())
+        if self._site is not None:
+            prefix = next(
+                (prefix for prefix, site in mounted if site is self._site),
+                f"{self._site.name}:",
+            )
+            mounted = [(prefix, self._site)]
+        return [(prefix, site) for prefix, site in mounted if site._registry]
+
     def run(self, app_configs: Sequence[AppConfig] | None) -> list[Finding]:
-        site = self._site or admin.site
-        if not site._registry:
+        sites = self._inspected_sites()
+        if not sites:
             return []
         allowed = inspected_labels(app_configs)
+        # Read (and validate) the settings before anything is built, so a
+        # misconfiguration fails loudly instead of being reported as a failed
+        # superuser setup. A configured factory wins over the exclusion: it
+        # makes the model checkable after all.
+        excluded = excluded_model_labels() - set(validated_model_factory_paths())
+        # A broken factories module would fail the superuser and every
+        # instance built with it: report it once, on the module, instead of
+        # as a failed superuser setup.
+        broken_factories = broken_factories_module_findings(self.name)
+        if broken_factories:
+            return broken_factories
 
         try:
             user = self._build_superuser()
             client = self._build_client(user)
             request = self._build_request(user)
-        except Exception as exc:  # noqa: BLE001 - reported as a finding
+        except Exception as error:  # noqa: BLE001 - reported as a finding
             return [
                 Finding(
                     self.name,
@@ -97,24 +135,28 @@ class AdminCheck(BaseCheck):
                     "admin",
                     "could not set up an admin superuser to exercise the "
                     "admin site, skipping "
-                    f"({type(exc).__name__}: {exc}).",
-                    exc,
+                    f"({type(error).__name__}: {error}).",
+                    error,
                 )
             ]
 
         findings: list[Finding] = []
-        # A configured factory wins over the exclusion: it makes the model
-        # checkable after all.
-        excluded = excluded_model_labels() - set(model_factory_paths())
-        for model, admin_instance in site._registry.items():
-            opts = model._meta
-            if opts.app_label not in allowed:
-                continue
-            if is_test_support_model(model):
-                continue
-            findings.extend(
-                self._check_model(client, request, model, admin_instance, excluded)
-            )
+        for namespace_prefix, site in sites:
+            for model, admin_instance in site._registry.items():
+                if model._meta.app_label not in allowed:
+                    continue
+                if is_test_support_model(model):
+                    continue
+                findings.extend(
+                    self._check_model(
+                        client,
+                        request,
+                        model,
+                        admin_instance,
+                        excluded,
+                        namespace_prefix,
+                    )
+                )
         return findings
 
     @staticmethod
@@ -137,9 +179,9 @@ class AdminCheck(BaseCheck):
 
     @staticmethod
     def _promote_superuser(user: Model) -> Model:
-        for attr in ("is_staff", "is_superuser", "is_active"):
-            if hasattr(user, attr):
-                setattr(user, attr, True)
+        for flag_name in ("is_staff", "is_superuser", "is_active"):
+            if hasattr(user, flag_name):
+                setattr(user, flag_name, True)
         return user
 
     def _check_model(
@@ -149,17 +191,20 @@ class AdminCheck(BaseCheck):
         model: type[Model],
         admin_instance: ModelAdmin,
         excluded: set[str],
+        namespace_prefix: str,
     ) -> list[Finding]:
-        opts = model._meta
-        target = f"{opts.app_label}.{model.__name__}"
-        info = (opts.app_label, opts.model_name)
+        options = model._meta
+        target = self._target(model, namespace_prefix)
+        url_name_prefix = f"{namespace_prefix}{options.app_label}_{options.model_name}_"
 
         findings: list[Finding] = []
         findings.extend(self._check_config(request, admin_instance, target))
-        findings.extend(self._check_view(client, "changelist", info, [], target))
-        findings.extend(self._check_view(client, "add", info, [], target))
+        findings.extend(
+            self._check_view(client, "changelist", url_name_prefix, [], target)
+        )
+        findings.extend(self._check_view(client, "add", url_name_prefix, [], target))
 
-        if opts.label_lower in excluded:
+        if options.label_lower in excluded:
             findings.append(
                 Finding(
                     self.name,
@@ -179,20 +224,34 @@ class AdminCheck(BaseCheck):
             # model checked after this one.
             with transaction.atomic():
                 instance = make_instance(model)
-        except Exception as exc:  # noqa: BLE001 - reported as a finding
+        except Exception as error:  # noqa: BLE001 - reported as a finding
             findings.append(
                 Finding(
                     self.name,
                     "WARNING",
                     target,
-                    "Could not create an instance to test the change view: " f"{exc}",
-                    exc,
+                    "Could not create an instance to test the change view: " f"{error}",
+                    error,
                 )
             )
             return findings
 
-        findings.extend(self._check_view(client, "change", info, [instance.pk], target))
+        findings.extend(
+            self._check_view(client, "change", url_name_prefix, [instance.pk], target)
+        )
         return findings
+
+    @staticmethod
+    def _target(model: type[Model], namespace_prefix: str) -> str:
+        """Name the model, and its admin site when it is not the default one.
+
+        The same model can be registered on several sites: without the site
+        a finding could not be traced back to its admin.
+        """
+        label = f"{model._meta.app_label}.{model.__name__}"
+        if namespace_prefix == _DEFAULT_NAMESPACE_PREFIX:
+            return label
+        return f"{label} ({namespace_prefix.removesuffix(':')} admin site)"
 
     def _check_config(
         self,
@@ -217,14 +276,14 @@ class AdminCheck(BaseCheck):
     ) -> list[Finding]:
         try:
             func(*args)
-        except Exception as exc:  # noqa: BLE001 - reported as a finding
+        except Exception as error:  # noqa: BLE001 - reported as a finding
             return [
                 Finding(
                     self.name,
                     "ERROR",
                     target,
-                    f"admin {label} raised {type(exc).__name__}: {exc}",
-                    exc,
+                    f"admin {label} raised {type(error).__name__}: {error}",
+                    error,
                 )
             ]
         return []
@@ -233,22 +292,20 @@ class AdminCheck(BaseCheck):
         self,
         client: Client,
         view: str,
-        info: tuple[str, str],
+        url_name_prefix: str,
         args: list[object],
         target: str,
     ) -> list[Finding]:
-        app_label, model_name = info
-        url_name = f"admin:{app_label}_{model_name}_{view}"
         try:
-            url = reverse(url_name, args=args)
-        except NoReverseMatch as exc:
+            url = reverse(f"{url_name_prefix}{view}", args=args)
+        except NoReverseMatch as error:
             return [
                 Finding(
                     self.name,
                     "ERROR",
                     target,
-                    f"admin {view} URL could not be reversed: {exc}",
-                    exc,
+                    f"admin {view} URL could not be reversed: {error}",
+                    error,
                 )
             ]
 
@@ -257,14 +314,14 @@ class AdminCheck(BaseCheck):
             # poison the transaction for the views and models checked next.
             with transaction.atomic():
                 response = client.get(url, secure=True)
-        except Exception as exc:  # noqa: BLE001 - reported as a finding
+        except Exception as error:  # noqa: BLE001 - reported as a finding
             return [
                 Finding(
                     self.name,
                     "ERROR",
                     target,
-                    f"admin {view} raised {type(exc).__name__}: {exc}",
-                    exc,
+                    f"admin {view} raised {type(error).__name__}: {error}",
+                    error,
                 )
             ]
 

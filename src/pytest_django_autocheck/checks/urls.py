@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 from django.urls import NoReverseMatch, get_resolver, reverse
 from django.urls.resolvers import URLResolver
 
+from pytest_django_autocheck.checks.shared.urls import nested_namespace_prefix
 from pytest_django_autocheck.registry import BaseCheck, Finding
 
 if TYPE_CHECKING:
@@ -31,7 +32,6 @@ if TYPE_CHECKING:
 
 class UrlsCheck(BaseCheck):
     name = "urls"
-    severity = "ERROR"
     requires_db = False
 
     def run(self, app_configs: Sequence[AppConfig] | None) -> list[Finding]:
@@ -40,26 +40,26 @@ class UrlsCheck(BaseCheck):
     def _walk(self, resolver: URLResolver, namespace_prefix: str = "") -> list[Finding]:
         try:
             patterns = resolver.url_patterns
-        except Exception as exc:  # noqa: BLE001 - reported as a finding
+        except Exception as error:  # noqa: BLE001 - reported as a finding
             target = str(getattr(resolver, "urlconf_name", resolver))
             return [
                 Finding(
                     self.name,
                     "ERROR",
                     target,
-                    f"could not load the included URLconf: {exc}",
-                    exc,
+                    f"could not load the included URLconf: {error}",
+                    error,
                 )
             ]
 
         findings: list[Finding] = []
         for pattern in patterns:
             if isinstance(pattern, URLResolver):
-                namespace = pattern.namespace
-                child_prefix = (
-                    f"{namespace_prefix}{namespace}:" if namespace else namespace_prefix
+                findings.extend(
+                    self._walk(
+                        pattern, nested_namespace_prefix(namespace_prefix, pattern)
+                    )
                 )
-                findings.extend(self._walk(pattern, child_prefix))
             else:
                 findings.extend(self._check_pattern(pattern, namespace_prefix))
         return findings
@@ -69,14 +69,14 @@ class UrlsCheck(BaseCheck):
     ) -> list[Finding]:
         try:
             pattern.callback  # noqa: B018 - resolves string views eagerly
-        except Exception as exc:  # noqa: BLE001 - reported as a finding
+        except Exception as error:  # noqa: BLE001 - reported as a finding
             return [
                 Finding(
                     self.name,
                     "ERROR",
                     str(pattern.pattern),
-                    f"could not resolve the view: {exc}",
-                    exc,
+                    f"could not resolve the view: {error}",
+                    error,
                 )
             ]
         if pattern.name:
@@ -88,14 +88,14 @@ class UrlsCheck(BaseCheck):
             reverse(name)
         except NoReverseMatch:
             return []
-        except Exception as exc:  # noqa: BLE001 - reported as a finding
+        except Exception as error:  # noqa: BLE001 - reported as a finding
             return [
                 Finding(
                     self.name,
                     "ERROR",
                     name,
-                    f"reverse('{name}') raised {type(exc).__name__}: {exc}",
-                    exc,
+                    f"reverse('{name}') raised {type(error).__name__}: {error}",
+                    error,
                 )
             ]
         return []

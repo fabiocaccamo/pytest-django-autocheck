@@ -19,7 +19,9 @@ excluded: the factory makes it checkable, so it wins over the exclusion.
 The generation is generic: it prefers the project's own ``factory_boy``
 factories when present and falls back to ``model_bakery``, which resolves
 required fields and foreign keys recursively, with no assumption about the
-project under inspection.
+project under inspection. A project factories module that fails to import is
+reported once, on the module, and no instance is built: every model would
+otherwise fail with the same misattributed error.
 """
 
 from __future__ import annotations
@@ -29,17 +31,20 @@ from typing import TYPE_CHECKING
 from django.apps import apps
 from django.db import transaction
 
-from pytest_django_autocheck.checks.shared.builders import make_instance
+from pytest_django_autocheck.checks.shared.builders import (
+    broken_factories_module_findings,
+    make_instance,
+)
 from pytest_django_autocheck.checks.shared.scope import (
     excluded_model_labels,
     inspected_labels,
     is_test_support_model,
-    model_factory_paths,
+    validated_model_factory_paths,
 )
 from pytest_django_autocheck.registry import BaseCheck, Finding
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from django.apps.config import AppConfig
     from django.db.models import Model
@@ -47,13 +52,17 @@ if TYPE_CHECKING:
 
 class ModelsCheck(BaseCheck):
     name = "models"
-    severity = "ERROR"
 
     def run(self, app_configs: Sequence[AppConfig] | None) -> list[Finding]:
         findings: list[Finding] = []
         # A configured factory wins over the exclusion: it makes the model
         # checkable after all.
-        excluded = excluded_model_labels() - set(model_factory_paths())
+        excluded = excluded_model_labels() - set(validated_model_factory_paths())
+        # A broken factories module would fail every instance built with it:
+        # report it once, on the module, and build nothing.
+        broken_factories = broken_factories_module_findings(self.name)
+        if broken_factories:
+            return broken_factories
         for model in self._iter_models(app_configs):
             target = f"{model._meta.app_label}.{model.__name__}"
             if model._meta.label_lower in excluded:
@@ -75,44 +84,38 @@ class ModelsCheck(BaseCheck):
             try:
                 with transaction.atomic():
                     instance = make_instance(model)
-            except Exception as exc:  # noqa: BLE001 - reported as a finding
+            except Exception as error:  # noqa: BLE001 - reported as a finding
                 findings.append(
                     Finding(
                         self.name,
                         "ERROR",
                         target,
-                        f"Could not create/save an instance: {exc}",
-                        exc,
+                        f"Could not create/save an instance: {error}",
+                        error,
                     )
                 )
                 continue
-            try:
-                with transaction.atomic():
-                    str(instance)
-            except Exception as exc:  # noqa: BLE001 - reported as a finding
-                findings.append(
-                    Finding(
-                        self.name,
-                        "ERROR",
-                        target,
-                        f"str() raised an exception: {exc}",
-                        exc,
-                    )
-                )
-            try:
-                with transaction.atomic():
-                    repr(instance)
-            except Exception as exc:  # noqa: BLE001 - reported as a finding
-                findings.append(
-                    Finding(
-                        self.name,
-                        "ERROR",
-                        target,
-                        f"repr() raised an exception: {exc}",
-                        exc,
-                    )
-                )
+            for represent in (str, repr):
+                findings.extend(self._check_representation(instance, represent, target))
         return findings
+
+    def _check_representation(
+        self, instance: Model, represent: Callable[[Model], str], target: str
+    ) -> list[Finding]:
+        try:
+            with transaction.atomic():
+                represent(instance)
+        except Exception as error:  # noqa: BLE001 - reported as a finding
+            return [
+                Finding(
+                    self.name,
+                    "ERROR",
+                    target,
+                    f"{represent.__name__}() raised an exception: {error}",
+                    error,
+                )
+            ]
+        return []
 
     @staticmethod
     def _iter_models(
@@ -120,10 +123,10 @@ class ModelsCheck(BaseCheck):
     ) -> Iterator[type[Model]]:
         allowed = inspected_labels(app_configs)
         for model in apps.get_models():
-            opts = model._meta
-            if opts.proxy or not opts.managed or opts.swapped:
+            options = model._meta
+            if options.proxy or not options.managed or options.swapped:
                 continue
-            if opts.app_label not in allowed:
+            if options.app_label not in allowed:
                 continue
             if is_test_support_model(model):
                 continue

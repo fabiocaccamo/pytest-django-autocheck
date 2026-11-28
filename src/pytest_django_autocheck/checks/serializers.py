@@ -9,7 +9,9 @@ time.
 
 The check is a no-op when Django REST Framework is not installed. Abstract base
 serializers (no ``Meta.model`` and no declared fields) and serializers merely
-imported into the module are skipped.
+imported into the module are skipped. An app without a serializers module is
+skipped, while a serializers module that exists but fails to import is
+reported.
 """
 
 from __future__ import annotations
@@ -17,6 +19,9 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING
 
+from pytest_django_autocheck.checks.shared.modules import (
+    import_optional_module_or_report,
+)
 from pytest_django_autocheck.checks.shared.scope import project_apps
 from pytest_django_autocheck.registry import BaseCheck, Finding
 
@@ -29,14 +34,25 @@ if TYPE_CHECKING:
 
 class SerializersCheck(BaseCheck):
     name = "serializers"
-    severity = "ERROR"
 
     def run(self, app_configs: Sequence[AppConfig] | None) -> list[Finding]:
         base = self._serializer_base()
         if base is None:
             return []
         findings: list[Finding] = []
-        for serializer_class in self._iter_serializers(app_configs, base):
+        for app_config in project_apps(app_configs):
+            for module_name in (
+                f"{app_config.name}.serializers",
+                f"{app_config.name}.api.serializers",
+            ):
+                findings.extend(self._check_module(module_name, base))
+        return findings
+
+    def _check_module(self, module_name: str, base: type) -> list[Finding]:
+        module, findings = import_optional_module_or_report(self.name, module_name)
+        if module is None:
+            return findings
+        for serializer_class in self._collect_serializers(module, base):
             findings.extend(self._check_serializer(serializer_class))
         return findings
 
@@ -44,30 +60,17 @@ class SerializersCheck(BaseCheck):
         target = f"{serializer_class.__module__}.{serializer_class.__qualname__}"
         try:
             serializer_class().fields  # noqa: B018 - builds the field set
-        except Exception as exc:  # noqa: BLE001 - reported as a finding
+        except Exception as error:  # noqa: BLE001 - reported as a finding
             return [
                 Finding(
                     self.name,
                     "ERROR",
                     target,
-                    f"could not build the serializer fields: {exc}",
-                    exc,
+                    f"could not build the serializer fields: {error}",
+                    error,
                 )
             ]
         return []
-
-    def _iter_serializers(
-        self, app_configs: Sequence[AppConfig] | None, base: type
-    ) -> Iterator[type]:
-        for app_config in project_apps(app_configs):
-            for module_name in (
-                f"{app_config.name}.serializers",
-                f"{app_config.name}.api.serializers",
-            ):
-                module = self._import_optional(module_name)
-                if module is None:
-                    continue
-                yield from self._collect_serializers(module, base)
 
     @staticmethod
     def _serializer_base() -> type | None:
@@ -78,23 +81,18 @@ class SerializersCheck(BaseCheck):
         return module.Serializer
 
     @staticmethod
-    def _import_optional(name: str) -> ModuleType | None:
-        try:
-            return importlib.import_module(name)
-        except ImportError:
-            return None
-
-    @staticmethod
     def _collect_serializers(module: ModuleType, base: type) -> Iterator[type]:
-        for obj in vars(module).values():
+        for member in vars(module).values():
             if not (
-                isinstance(obj, type) and issubclass(obj, base) and obj is not base
+                isinstance(member, type)
+                and issubclass(member, base)
+                and member is not base
             ):
                 continue
-            if obj.__module__ != module.__name__:
+            if member.__module__ != module.__name__:
                 continue
-            meta_model = getattr(getattr(obj, "Meta", None), "model", None)
-            declared = getattr(obj, "_declared_fields", {})
+            meta_model = getattr(getattr(member, "Meta", None), "model", None)
+            declared = getattr(member, "_declared_fields", {})
             if meta_model is None and not declared:
                 continue
-            yield obj
+            yield member

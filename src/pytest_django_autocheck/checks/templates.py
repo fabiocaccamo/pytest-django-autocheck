@@ -4,7 +4,8 @@ A template syntax error (a typo in a tag, an unknown ``{% load %}``) is only
 raised when the template is rendered, so it can reach production untested. This
 check enumerates the template files owned by the project (the explicit
 ``DIRS`` and the ``templates`` directory of every project app) and compiles
-each one through its engine, surfacing syntax errors at test time.
+each one through its engine, surfacing syntax errors (and any other exception
+a custom tag raises while compiling) at test time.
 
 Only the Django template backend is inspected, and only project-owned
 directories: templates shipped by Django itself or by third-party apps (under
@@ -20,11 +21,7 @@ from typing import TYPE_CHECKING
 from django.template import TemplateSyntaxError, engines
 from django.template.backends.django import DjangoTemplates
 
-from pytest_django_autocheck.checks.shared.scope import (
-    external_prefixes,
-    is_within,
-    own_package_dir,
-)
+from pytest_django_autocheck.checks.shared.scope import is_project_path
 from pytest_django_autocheck.registry import BaseCheck, Finding
 
 if TYPE_CHECKING:
@@ -38,7 +35,6 @@ _SKIP_DIRS = {"__pycache__"}
 
 class TemplatesCheck(BaseCheck):
     name = "templates"
-    severity = "ERROR"
     requires_db = False
 
     def run(self, app_configs: Sequence[AppConfig] | None) -> list[Finding]:
@@ -50,14 +46,14 @@ class TemplatesCheck(BaseCheck):
     def _check_template(self, backend: DjangoTemplates, name: str) -> list[Finding]:
         try:
             backend.get_template(name)
-        except TemplateSyntaxError as exc:
+        except TemplateSyntaxError as error:
             return [
                 Finding(
                     self.name,
                     "ERROR",
                     name,
-                    f"template syntax error: {exc}",
-                    exc,
+                    f"template syntax error: {error}",
+                    error,
                 )
             ]
         except UnicodeDecodeError:
@@ -65,6 +61,18 @@ class TemplatesCheck(BaseCheck):
             # templates directory is not a template; skip it instead of
             # crashing the check on an undecodable file.
             return []
+        except Exception as error:  # noqa: BLE001 - reported as a finding
+            # A custom tag whose parser raises anything else must not abort
+            # the check and hide the findings of every other template.
+            return [
+                Finding(
+                    self.name,
+                    "ERROR",
+                    name,
+                    f"template could not be compiled: {type(error).__name__}: {error}",
+                    error,
+                )
+            ]
         return []
 
     def _iter_templates(self) -> Iterator[tuple[DjangoTemplates, str]]:
@@ -87,7 +95,7 @@ class TemplatesCheck(BaseCheck):
             if real in seen:
                 continue
             seen.add(real)
-            if self._is_project_dir(real):
+            if is_project_path(real):
                 dirs.append(directory)
         return dirs
 
@@ -104,15 +112,9 @@ class TemplatesCheck(BaseCheck):
         return dirs
 
     @staticmethod
-    def _is_project_dir(real_dir: str) -> bool:
-        if is_within(real_dir, own_package_dir()):
-            return False
-        return not any(is_within(real_dir, prefix) for prefix in external_prefixes())
-
-    @staticmethod
     def _walk_dir(directory: str) -> Iterator[str]:
         for root, subdirs, files in os.walk(directory):
-            subdirs[:] = [d for d in subdirs if d not in _SKIP_DIRS]
+            subdirs[:] = [subdir for subdir in subdirs if subdir not in _SKIP_DIRS]
             for file in files:
                 full = os.path.join(root, file)
                 relative = os.path.relpath(full, directory)

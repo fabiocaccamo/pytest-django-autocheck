@@ -29,7 +29,8 @@ jobs:
           os {ubuntu-latest, macos-latest, windows-latest}, python-version {3.11}, django-version {5.0, 5.1, 5.2}
           os {ubuntu-latest, macos-latest, windows-latest}, python-version {3.12}, django-version {5.0, 5.1, 5.2, 6.0, 6.1}
           os {ubuntu-latest, macos-latest, windows-latest}, python-version {3.13}, django-version {5.1, 5.2, 6.0, 6.1}
-          os {ubuntu-latest, macos-latest, windows-latest}, python-version {3.14}, django-version {6.0, 6.1}
+          os {ubuntu-latest, macos-latest, windows-latest}, python-version {3.14}, django-version {5.2, 6.0, 6.1}
+          os {ubuntu-latest, macos-latest, windows-latest}, python-version {3.15}, django-version {6.1}
 
     # Postgres runs in a separate ubuntu-only job: `services` containers
     # require a Linux runner, so they can't join the mixed-OS matrix above.
@@ -41,7 +42,8 @@ jobs:
           python-version {3.11}, django-version {5.0, 5.1, 5.2}
           python-version {3.12}, django-version {5.0, 5.1, 5.2, 6.0, 6.1}
           python-version {3.13}, django-version {5.1, 5.2, 6.0, 6.1}
-          python-version {3.14}, django-version {6.0, 6.1}
+          python-version {3.14}, django-version {5.2, 6.0, 6.1}
+          python-version {3.15}, django-version {6.1}
 
     outputs:
       matrix: ${{ steps.create_matrix.outputs.matrix }}
@@ -58,7 +60,7 @@ jobs:
     - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
-        python-version: '3.14'
+        python-version: '3.15'
         cache: 'pip'
 
     - name: Run pre-commit
@@ -76,6 +78,9 @@ jobs:
         include: ${{ fromJson(needs.prepare.outputs.matrix) }}
 
     runs-on: ${{ matrix.os }}
+
+    # the suite runs real subprocesses: a hung one must not hold the runner
+    timeout-minutes: 20
 
     steps:
 
@@ -125,9 +130,11 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    timeout-minutes: 20
+
     services:
       postgres:
-        image: postgres:latest
+        image: postgres:18
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres

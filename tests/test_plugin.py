@@ -2,12 +2,18 @@
 
 import os
 import types
+import warnings
 
 import pytest
 from _pytest.outcomes import Failed
+from django.core.exceptions import ImproperlyConfigured
 
 from pytest_django_autocheck import __version__, plugin
-from pytest_django_autocheck.registry import Finding
+from pytest_django_autocheck.registry import (
+    DuplicateCheckError,
+    Finding,
+    InvalidEntryPointError,
+)
 
 
 def test_version_is_exposed() -> None:
@@ -39,6 +45,133 @@ def test_modifyitems_honors_only_and_skip(monkeypatch) -> None:
     items: list[object] = []
     plugin.pytest_collection_modifyitems(session="session", config=config, items=items)
     assert items == ["item::imports", "item::admin"]
+
+
+@pytest.mark.parametrize(
+    ("only", "skip", "expected"),
+    [
+        (["imports"], [], ["item::imports"]),
+        (["imports", "urls"], ["urls"], ["item::imports"]),
+    ],
+)
+def test_modifyitems_runs_when_only_or_skip_is_given_without_autocheck(
+    monkeypatch, only, skip, expected
+) -> None:
+    config = types.SimpleNamespace(
+        option=types.SimpleNamespace(
+            autocheck=False, autocheck_only=only, autocheck_skip=skip
+        )
+    )
+    monkeypatch.setattr(
+        plugin, "_build_item", lambda session, check: f"item::{check.name}"
+    )
+    items: list[object] = []
+    plugin.pytest_collection_modifyitems(session="session", config=config, items=items)
+    assert items == expected
+
+
+def test_modifyitems_reports_unknown_check_names_as_usage_errors() -> None:
+    config = types.SimpleNamespace(
+        option=types.SimpleNamespace(
+            autocheck=True, autocheck_only=["admins"], autocheck_skip=[]
+        )
+    )
+    with pytest.raises(pytest.UsageError, match="unknown autocheck only.*admins"):
+        plugin.pytest_collection_modifyitems(session="session", config=config, items=[])
+
+
+def test_modifyitems_reports_missing_settings_as_usage_errors(monkeypatch) -> None:
+    def unconfigured(only, skip):
+        raise ImproperlyConfigured("settings are not configured")
+
+    config = types.SimpleNamespace(
+        option=types.SimpleNamespace(
+            autocheck=True, autocheck_only=[], autocheck_skip=[]
+        )
+    )
+    monkeypatch.setattr(plugin, "get_checks", unconfigured)
+    with pytest.raises(pytest.UsageError, match="settings are not configured"):
+        plugin.pytest_collection_modifyitems(session="session", config=config, items=[])
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        DuplicateCheckError("a check named 'admin' is already registered."),
+        InvalidEntryPointError("entry point 'broken' must provide a check."),
+    ],
+)
+def test_modifyitems_reports_registration_errors_as_usage_errors(
+    monkeypatch, error
+) -> None:
+    def unregistrable(only, skip):
+        raise error
+
+    config = types.SimpleNamespace(
+        option=types.SimpleNamespace(
+            autocheck=True, autocheck_only=[], autocheck_skip=[]
+        )
+    )
+    monkeypatch.setattr(plugin, "get_checks", unregistrable)
+    with pytest.raises(pytest.UsageError, match=str(error)):
+        plugin.pytest_collection_modifyitems(session="session", config=config, items=[])
+
+
+def test_modifyitems_warns_when_no_project_app_is_detected(monkeypatch) -> None:
+    from pytest_django_autocheck.checks.shared import scope
+
+    config = types.SimpleNamespace(
+        option=types.SimpleNamespace(
+            autocheck=True, autocheck_only=["urls"], autocheck_skip=[]
+        )
+    )
+    monkeypatch.setattr(
+        plugin, "_build_item", lambda session, check: f"item::{check.name}"
+    )
+    monkeypatch.setattr(scope, "project_app_labels", lambda: set())
+    items: list[object] = []
+    with pytest.warns(plugin.AutocheckWarning, match="no project app was detected"):
+        plugin.pytest_collection_modifyitems(
+            session="session", config=config, items=items
+        )
+    assert items == ["item::urls"]
+
+
+def test_no_project_app_warning_is_never_raised_as_an_error(monkeypatch) -> None:
+    """Under ``-W error`` the collection hook must warn, not abort the session."""
+    from pytest_django_autocheck.checks.shared import scope
+
+    monkeypatch.setattr(scope, "project_app_labels", lambda: set())
+    with pytest.warns(plugin.AutocheckWarning, match="no project app was detected"):
+        warnings.simplefilter("error")
+        plugin._warn_when_no_project_app_is_detected()
+
+
+def test_modifyitems_does_not_warn_when_project_apps_are_detected(
+    monkeypatch, recwarn
+) -> None:
+    config = types.SimpleNamespace(
+        option=types.SimpleNamespace(
+            autocheck=True, autocheck_only=["urls"], autocheck_skip=[]
+        )
+    )
+    monkeypatch.setattr(
+        plugin, "_build_item", lambda session, check: f"item::{check.name}"
+    )
+    plugin.pytest_collection_modifyitems(session="session", config=config, items=[])
+    autocheck_warnings = [
+        warning for warning in recwarn if warning.category is plugin.AutocheckWarning
+    ]
+    assert autocheck_warnings == []
+
+
+def test_skip_alone_implies_autocheck() -> None:
+    config = types.SimpleNamespace(
+        option=types.SimpleNamespace(
+            autocheck=False, autocheck_only=[], autocheck_skip=["templates"]
+        )
+    )
+    assert plugin._is_autocheck_requested(config) is True
 
 
 def test_autocheck_items_are_injected(pytestconfig) -> None:
@@ -283,7 +416,9 @@ def test_load_initial_conftests_skips_when_configured(monkeypatch) -> None:
     monkeypatch.setattr(
         plugin, "_autodiscover_settings", lambda args: called.append(args)
     )
-    monkeypatch.setattr(plugin, "_settings_already_configured", lambda c, a: True)
+    monkeypatch.setattr(
+        plugin, "_settings_already_configured", lambda config, args: True
+    )
     plugin.pytest_load_initial_conftests(_FakeConfig(), None, ["--autocheck"])
     assert called == []
 
@@ -293,6 +428,112 @@ def test_load_initial_conftests_discovers_when_unconfigured(monkeypatch) -> None
     monkeypatch.setattr(
         plugin, "_autodiscover_settings", lambda args: called.append(args)
     )
-    monkeypatch.setattr(plugin, "_settings_already_configured", lambda c, a: False)
+    monkeypatch.setattr(
+        plugin, "_settings_already_configured", lambda config, args: False
+    )
     plugin.pytest_load_initial_conftests(_FakeConfig(), None, ["--autocheck"])
     assert called == [["--autocheck"]]
+
+
+_SESSION_SETTINGS = """
+SECRET_KEY = "autocheck-session-project"
+DATABASES = {databases!r}
+INSTALLED_APPS = {installed_apps!r}
+ROOT_URLCONF = "session_urls"
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+USE_TZ = True
+"""
+
+_SESSION_URLS = """
+from django.http import HttpResponse
+from django.urls import path
+
+urlpatterns = [path("ok/", lambda request: HttpResponse("ok"), name="ok")]
+"""
+
+_SESSION_DATABASE = {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
+
+_SESSION_APPS = (
+    "django.contrib.contenttypes",
+    "django.contrib.auth",
+    "session_app",
+)
+
+
+@pytest.fixture
+def run_session(pytester, monkeypatch):
+    """Return a function running a real pytest session on a throwaway project.
+
+    The hook-level tests above feed the plugin fake configs; these go through
+    the real option parsing, collection and reporting, in a subprocess, on
+    project shapes the plugin's own test project does not have.
+    """
+
+    def run(
+        *args: str,
+        installed_apps: tuple[str, ...] = _SESSION_APPS,
+        databases: dict | None = None,
+        addopts: str = "",
+    ) -> pytest.RunResult:
+        pytester.makepyfile(
+            session_settings=_SESSION_SETTINGS.format(
+                databases=databases or {"default": _SESSION_DATABASE},
+                installed_apps=list(installed_apps),
+            ),
+            session_urls=_SESSION_URLS,
+        )
+        pytester.mkpydir("session_app")
+        pytester.makeini(f"[pytest]\npythonpath = .\naddopts = {addopts}\n")
+        monkeypatch.setenv("DJANGO_SETTINGS_MODULE", "session_settings")
+        return pytester.runpytest_subprocess(*args)
+
+    return run
+
+
+def test_session_reports_an_unknown_check_name_as_a_usage_error(run_session) -> None:
+    result = run_session("--autocheck-only=bogus")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["*unknown autocheck only name(s): bogus*"])
+    result.stdout.no_fnmatch_line("*INTERNALERROR*")
+
+
+def test_session_runs_the_selected_check_without_the_autocheck_flag(
+    run_session,
+) -> None:
+    result = run_session("--autocheck-only=urls")
+    result.assert_outcomes(passed=1)
+
+
+def test_session_collects_the_checks_when_addopts_only_skips_some(
+    run_session,
+) -> None:
+    result = run_session("--collect-only", "-q", addopts="--autocheck-skip=templates")
+    result.stdout.fnmatch_lines(["*autocheck?urls?*"])
+    result.stdout.no_fnmatch_line("*autocheck?templates?*")
+
+
+def test_session_passes_the_admin_check_without_the_admin_app(run_session) -> None:
+    result = run_session("--autocheck-only=admin")
+    result.assert_outcomes(passed=1)
+
+
+def test_session_warns_and_passes_when_no_project_app_is_detected(
+    run_session,
+) -> None:
+    result = run_session(
+        "--autocheck-only=urls",
+        installed_apps=("django.contrib.contenttypes", "django.contrib.auth"),
+    )
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["*no project app was detected*"])
+
+
+def test_session_skips_the_dynamic_migration_check_on_several_databases(
+    run_session,
+) -> None:
+    result = run_session(
+        "--autocheck-only=migrations",
+        databases={"default": _SESSION_DATABASE, "analytics": _SESSION_DATABASE},
+    )
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*several databases (analytics, default)*"])
