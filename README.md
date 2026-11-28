@@ -110,7 +110,10 @@ lives outside those locations and is therefore inspected as project code; use
 the `SKIP`/`CHECKS` settings (or `MODELS_EXCLUDE`) if its findings are noise.
 When no project app is detected at all (e.g. the project itself is installed
 in non-editable mode), a warning says so: the checks scoped to project apps
-would otherwise pass without inspecting anything.
+would otherwise pass without inspecting anything. The run still passes, on
+purpose: a project made only of third-party apps is legitimate, so the warning
+is the only signal. In CI, run the checks against the source tree (or an
+editable install), not against a copy installed under `site-packages`.
 
 ### Settings
 
