@@ -5,24 +5,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
--   Always destroy the migration probe's throwaway database, also when a forward migration fails or times out (it used to leave one database behind per run).
+-   Destroy the migration probe's throwaway database also when a forward migration fails or times out (it used to leave one database behind per run). It can still be left behind when the probe has to be killed, which happens on timeout on platforms without `SIGALRM` (e.g. Windows).
 -   Skip the dynamic migration check with a `WARNING` on projects configuring more than one database: only `default` can be isolated, so a data migration routed to another alias would have reached its real database.
+-   Skip the dynamic migration check with a `WARNING` on Oracle, which isolates tests by user and tablespace instead of by database name.
+-   Report a throwaway database the migration probe could not destroy as a `WARNING` naming it, instead of passing silently.
+-   Stop passing the deprecated `serialize` argument to `create_test_db` on `Django 6.0+`: with warnings raised as errors the dynamic migration check was silently skipped.
 -   Fix a false `ERROR` in the dynamic migration check on projects setting `TEST["MIGRATE"] = False`.
 -   Remove the `runpy` `RuntimeWarning` from the dynamic migration findings.
 -   Fix the `imports` check registering duplicate models for an app nested inside another installed app, which then failed the `models` check.
 -   Import packages made of their `__init__.py` alone in the `imports` check.
--   Make `--autocheck-only` and `--autocheck-skip` imply `--autocheck`: given alone they were silently ignored.
+-   Make `--autocheck-only` and `--autocheck-skip` imply `--autocheck`: given alone they were silently ignored. Behaviour change: a project keeping one of them in `addopts` now runs the checks on every `pytest` run.
 -   Report unknown check names and missing Django settings as usage errors instead of an `INTERNALERROR`.
--   Report a `forms`/`serializers` module that fails to import instead of skipping it as if it were missing; a broken project `factories` module now raises instead of silently falling back to generated data.
--   Discover `factory_boy` factories in project apps only.
--   Support admin sites with a custom name in the `admin` check (the `admin` namespace was hardcoded).
+-   Report a `forms`/`serializers` module that fails to import instead of skipping it as if it were missing; a broken project `factories` module is reported once by the `models` and `admin` checks, as an `ERROR` on the module, instead of silently falling back to generated data.
+-   Discover `factory_boy` factories in project apps only. Behaviour change: factories shipped by a dependency are no longer used.
+-   Inspect every admin site mounted in the URLconf in the `admin` check, whatever its name (only `django.contrib.admin.site` was inspected, through the hardcoded `admin` namespace), and skip admin sites by application namespace in the `views` check.
+-   Fix the `admin` check crashing on projects without `django.contrib.admin`.
 -   Raise `ImproperlyConfigured` in the `admin` check when `MODELS_EXCLUDE` or `MODELS_FACTORIES` is misconfigured, instead of reporting a failed superuser setup.
 -   Report any exception raised while compiling a template, per template, instead of aborting the `templates` check.
--   Reject a check registered under a name that is already taken, and raise a broken check entry point again on the next load instead of skipping it.
+-   Reject a check registered under a name that is already taken, and raise a broken check entry point again on the next load instead of skipping it. Behaviour change: two checks sharing a name used to be both registered.
+-   Report a check that cannot be registered (name already taken, invalid entry point) as a usage error, registering none of the third-party checks.
 -   Emit a warning when no project app is detected, since the checks scoped to project apps would otherwise pass without inspecting anything.
--   Report the configured limit (not the padded one) when the migration probe times out.
--   Remove the unused `severity` attribute from the `Check` protocol, `BaseCheck` and the built-in checks: a check only needs `name` and `run(app_configs)`.
+-   Report the configured limit (not the padded one) and the setting name whenever the migration probe times out, also when it aborts itself.
+-   Validate the `MIGRATIONS_PROBE_TIMEOUT` setting: it must be a positive number of seconds (fractions allowed), anything else raises `ImproperlyConfigured`.
+-   Remove the unused `severity` attribute from the `Check` protocol, `BaseCheck` and the built-in checks: a check only needs `name` and `run(app_configs)`. Behaviour change: a third-party check reading the `severity` inherited from `BaseCheck` must now define it itself.
 -   Add support for `Python 3.15`.
+-   Run the CI test matrix against `Python 3.14` with `Django 5.2`.
 -   Bump GitHub actions.
 -   Bump `pre-commit` hooks.
 
