@@ -8,6 +8,8 @@ import sys
 
 import pytest
 
+pytest_plugins = ["pytester"]
+
 _BROKEN_FACTORIES_APP = "autocheck_broken_factories_app"
 
 

@@ -433,3 +433,107 @@ def test_load_initial_conftests_discovers_when_unconfigured(monkeypatch) -> None
     )
     plugin.pytest_load_initial_conftests(_FakeConfig(), None, ["--autocheck"])
     assert called == [["--autocheck"]]
+
+
+_SESSION_SETTINGS = """
+SECRET_KEY = "autocheck-session-project"
+DATABASES = {databases!r}
+INSTALLED_APPS = {installed_apps!r}
+ROOT_URLCONF = "session_urls"
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+USE_TZ = True
+"""
+
+_SESSION_URLS = """
+from django.http import HttpResponse
+from django.urls import path
+
+urlpatterns = [path("ok/", lambda request: HttpResponse("ok"), name="ok")]
+"""
+
+_SESSION_DATABASE = {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
+
+_SESSION_APPS = (
+    "django.contrib.contenttypes",
+    "django.contrib.auth",
+    "session_app",
+)
+
+
+@pytest.fixture
+def run_session(pytester, monkeypatch):
+    """Return a function running a real pytest session on a throwaway project.
+
+    The hook-level tests above feed the plugin fake configs; these go through
+    the real option parsing, collection and reporting, in a subprocess, on
+    project shapes the plugin's own test project does not have.
+    """
+
+    def run(
+        *args: str,
+        installed_apps: tuple[str, ...] = _SESSION_APPS,
+        databases: dict | None = None,
+        addopts: str = "",
+    ) -> pytest.RunResult:
+        pytester.makepyfile(
+            session_settings=_SESSION_SETTINGS.format(
+                databases=databases or {"default": _SESSION_DATABASE},
+                installed_apps=list(installed_apps),
+            ),
+            session_urls=_SESSION_URLS,
+        )
+        pytester.mkpydir("session_app")
+        pytester.makeini(f"[pytest]\npythonpath = .\naddopts = {addopts}\n")
+        monkeypatch.setenv("DJANGO_SETTINGS_MODULE", "session_settings")
+        return pytester.runpytest_subprocess(*args)
+
+    return run
+
+
+def test_session_reports_an_unknown_check_name_as_a_usage_error(run_session) -> None:
+    result = run_session("--autocheck-only=bogus")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["*unknown autocheck only name(s): bogus*"])
+    result.stdout.no_fnmatch_line("*INTERNALERROR*")
+
+
+def test_session_runs_the_selected_check_without_the_autocheck_flag(
+    run_session,
+) -> None:
+    result = run_session("--autocheck-only=urls")
+    result.assert_outcomes(passed=1)
+
+
+def test_session_collects_the_checks_when_addopts_only_skips_some(
+    run_session,
+) -> None:
+    result = run_session("--collect-only", "-q", addopts="--autocheck-skip=templates")
+    result.stdout.fnmatch_lines(["*autocheck?urls?*"])
+    result.stdout.no_fnmatch_line("*autocheck?templates?*")
+
+
+def test_session_passes_the_admin_check_without_the_admin_app(run_session) -> None:
+    result = run_session("--autocheck-only=admin")
+    result.assert_outcomes(passed=1)
+
+
+def test_session_warns_and_passes_when_no_project_app_is_detected(
+    run_session,
+) -> None:
+    result = run_session(
+        "--autocheck-only=urls",
+        installed_apps=("django.contrib.contenttypes", "django.contrib.auth"),
+    )
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["*no project app was detected*"])
+
+
+def test_session_skips_the_dynamic_migration_check_on_several_databases(
+    run_session,
+) -> None:
+    result = run_session(
+        "--autocheck-only=migrations",
+        databases={"default": _SESSION_DATABASE, "analytics": _SESSION_DATABASE},
+    )
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*several databases (analytics, default)*"])
