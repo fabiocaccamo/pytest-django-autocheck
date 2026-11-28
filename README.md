@@ -210,11 +210,17 @@ python -m pip install -e ".[test]"
 # install pre-commit to run formatters and linters
 pre-commit install --install-hooks
 
-# run tests using tox
+# run tests using tox (every environment needs its interpreter installed,
+# from Python 3.11 to 3.15; use e.g. `tox -e py313-django52` to run just one)
 tox
 
 # or run tests using pytest
 coverage run -m pytest && coverage report -m
+
+# run tests against postgres instead of sqlite (defaults shown)
+DATABASE_ENGINE=postgres POSTGRES_DB=postgres POSTGRES_USER=postgres \
+POSTGRES_PASSWORD=postgres POSTGRES_HOST=localhost POSTGRES_PORT=5432 \
+coverage run -m pytest
 ```
 
 ## License
